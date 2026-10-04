@@ -50,6 +50,7 @@ export default function App() {
   const [invoices, setInvoices] = useState([]);
   const [invoiceModal, setInvoiceModal] = useState({ open: false, editId: null, customer: '', amount: '', description: '', status: 'pending' });
   const [invoiceView, setInvoiceView] = useState('pending');
+  const [textPreview, setTextPreview] = useState({ open: false, text: '' });
   
   const sock = useRef(null);
   const holdTimer = useRef(null);
@@ -263,7 +264,7 @@ export default function App() {
           <div className="flex-1 overflow-y-auto touch-pan-y">
             {arts.length === 0 ? <div className="p-8 text-center text-gray-400">Nessun articolo</div> : arts.map(i => (
               <div key={i.id} className="grid grid-cols-12 gap-2 items-center px-4 py-3 border-b border-gray-700/50 hover:bg-gray-700/20 transition select-none">
-                <div className="col-span-5 min-w-0 text-gray-200 font-medium overflow-x-auto whitespace-nowrap text-sm">{i.descrizione}</div>
+                <div className="col-span-5 min-w-0 text-gray-200 font-medium truncate text-sm cursor-pointer" onClick={() => setTextPreview({ open: true, text: i.descrizione })}>{i.descrizione}</div>
                 <div className={`col-span-2 text-center text-base font-bold tabular-nums ${i.qtyNuovo < 0 ? 'text-red-400' : 'text-green-400'}`}>{i.qtyNuovo}</div>
                 <div className={`col-span-2 text-center text-base font-bold tabular-nums ${i.qtyRigenerato < 0 ? 'text-red-400' : 'text-yellow-400'}`}>{i.qtyRigenerato}</div>
                 <div className="col-span-3 flex justify-end gap-2">
@@ -383,9 +384,9 @@ export default function App() {
                   return (
                     <div key={h.id} className={`grid grid-cols-12 gap-2 items-center px-4 py-3 border-b border-gray-700/50 hover:bg-gray-600/20 text-sm ${bg}`}>
                       <div className="col-span-3 text-gray-400 truncate">{h.date}</div>
-                      <div className="col-span-3 text-gray-200 overflow-x-auto whitespace-nowrap">{h.descrizione}</div>
+                      <div className="col-span-3 text-gray-200 truncate cursor-pointer" onClick={() => setTextPreview({ open: true, text: h.descrizione })}>{h.descrizione}</div>
                       <div className={`col-span-2 text-center font-semibold tabular-nums ${c}`}>{q}</div>
-                      <div className="col-span-4 text-gray-300 overflow-x-auto whitespace-nowrap">{d}</div>
+                      <div className="col-span-4 text-gray-300 truncate cursor-pointer" onClick={() => setTextPreview({ open: true, text: d })}>{d}</div>
                     </div>
                   );
                 })
@@ -536,7 +537,7 @@ export default function App() {
             {appointments.filter(a => a.date === selectedDate).sort((a,b) => a.time.localeCompare(b.time)).map(appt => (
               <div key={appt.id} className="bg-gray-800 rounded-xl border border-gray-700 p-4 flex items-center gap-4">
                 <span className="text-lg font-bold text-gray-200 w-12">{appt.time}</span>
-                <span className="flex-1 overflow-x-auto whitespace-nowrap text-gray-300 font-medium">{appt.title}</span>
+                <span className="flex-1 truncate text-gray-300 font-medium cursor-pointer" onClick={() => setTextPreview({ open: true, text: appt.title })}>{appt.title}</span>
                 <div className="flex gap-1">{(appt.operator === 'A' || appt.operator === 'AC') && <span className="px-2 py-1 rounded text-xs font-bold bg-red-500/20 text-red-400 border border-red-500/30">A</span>}{(appt.operator === 'C' || appt.operator === 'AC') && <span className="px-2 py-1 rounded text-xs font-bold bg-green-500/20 text-green-400 border border-green-500/30">C</span>}</div>
                 <button onClick={() => { setEditAppt({ ...appt }); setAgendaModal(true); }} className="p-2 text-gray-400 hover:text-white rounded-lg hover:bg-gray-700"><Pencil className="w-4 h-4"/></button>
               </div>
@@ -668,7 +669,7 @@ export default function App() {
               ) : (
                 allArticles.map(art => (
                   <div key={art.id} className="flex justify-between items-center p-3 bg-gray-900/50 rounded-xl border border-gray-700">
-                    <span className="text-gray-200 overflow-x-auto whitespace-nowrap mr-3 text-sm font-medium">{art.descrizione}</span>
+                    <span className="text-gray-200 truncate mr-3 text-sm font-medium cursor-pointer" onClick={() => setTextPreview({ open: true, text: art.descrizione })}>{art.descrizione}</span>
                     <button onClick={() => { setInventoryModal(false); openModal(art.dept_id, art.id, 'realignment'); }} className="p-2 rounded-lg transition text-white/60 hover:bg-white/10 hover:text-white active:scale-90">
                       <Wrench className="w-4 h-4"/>
                     </button>
@@ -754,6 +755,15 @@ export default function App() {
               {auth.err && <p className="text-red-400 text-sm mb-2">Chiave errata</p>}
               <button type="submit" className="w-full py-3 bg-blue-600 rounded-xl font-bold">Accedi</button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modale Preview Testo */}
+      {textPreview.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur p-4" onClick={() => setTextPreview({ open: false, text: '' })}>
+          <div className="w-full max-w-md bg-gray-800 rounded-2xl p-5 border border-gray-700 shadow-2xl" onClick={e => e.stopPropagation()}>
+            <p className="text-gray-200 whitespace-pre-wrap break-words">{textPreview.text}</p>
           </div>
         </div>
       )}
