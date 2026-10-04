@@ -14,9 +14,10 @@ export default {
       CREATE TABLE IF NOT EXISTS articles (id TEXT PRIMARY KEY, dept_id TEXT NOT NULL REFERENCES departments(id), descrizione TEXT NOT NULL, qtyNuovo INTEGER DEFAULT 0, qtyRigenerato INTEGER DEFAULT 0);
       CREATE TABLE IF NOT EXISTS history (id SERIAL PRIMARY KEY, descrizione TEXT NOT NULL, date TEXT NOT NULL, qty INTEGER NOT NULL, customer TEXT DEFAULT '', origin TEXT DEFAULT '', tipo TEXT NOT NULL, operation TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS appointments (id TEXT PRIMARY KEY, title TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL, operator TEXT NOT NULL CHECK (operator IN ('A', 'C', 'AC')));
-      CREATE TABLE IF NOT EXISTS todos (id TEXT PRIMARY KEY, title TEXT NOT NULL, completed BOOLEAN DEFAULT false, priority TEXT DEFAULT 'medium', due_date DATE, created_at TIMESTAMP DEFAULT NOW());
+      CREATE TABLE IF NOT EXISTS todos (id TEXT PRIMARY KEY, title TEXT NOT NULL, completed BOOLEAN DEFAULT false, priority TEXT DEFAULT 'medium', due_date DATE, notes TEXT DEFAULT '', created_at TIMESTAMP DEFAULT NOW());
       CREATE TABLE IF NOT EXISTS invoices (id TEXT PRIMARY KEY, customer TEXT NOT NULL, amount DECIMAL(10,2) NOT NULL, status TEXT CHECK (status IN ('pending','issued','paid','cancelled')) DEFAULT 'pending', due_date DATE, notes TEXT, created_at TIMESTAMP DEFAULT NOW());
     `);
+    await pool.query(`ALTER TABLE todos ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT '';`);
 
     const { rows } = await pool.query('SELECT COUNT(*) FROM departments');
     if (parseInt(rows[0].count) === 0) {

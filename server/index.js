@@ -99,7 +99,11 @@ io.on('connection', async (socket) => {
 
   // V4.0 TO-DO LIST
   socket.on('add_todo', async (data) => {
-    await db.exec('INSERT INTO todos (id, title, priority, due_date) VALUES ($1, $2, $3, $4)', [data.id, data.title, data.priority || 'medium', data.due_date || null]);
+    await db.exec('INSERT INTO todos (id, title, priority, due_date, notes) VALUES ($1, $2, $3, $4, $5)', [data.id, data.title, data.priority || 'medium', data.due_date || null, data.notes || '']);
+    io.emit('sync_todos', { todos: (await db.query('SELECT * FROM todos ORDER BY created_at DESC')).rows });
+  });
+  socket.on('update_todo', async (data) => {
+    await db.exec('UPDATE todos SET title=$1, priority=$2, due_date=$3, notes=$4 WHERE id=$5', [data.title, data.priority || 'medium', data.due_date || null, data.notes || '', data.id]);
     io.emit('sync_todos', { todos: (await db.query('SELECT * FROM todos ORDER BY created_at DESC')).rows });
   });
   socket.on('toggle_todo', async (data) => {
@@ -147,7 +151,7 @@ app.post('/api/db/import', upload.single('dbfile'), async (req, res) => {
     if (data.articles) for (const a of data.articles) await db.exec('INSERT INTO articles VALUES ($1,$2,$3,$4,$5)', [a.id,a.dept_id,a.descrizione,a.qtynuovo||0,a.qtyrigenerato||0]);
     if (data.history) for (const h of data.history) await db.exec('INSERT INTO history (descrizione,date,qty,customer,origin,tipo,operation) VALUES ($1,$2,$3,$4,$5,$6,$7)', [h.descrizione,h.date,h.qty,h.customer,h.origin,h.tipo,h.operation]);
     if (data.appointments) for (const a of data.appointments) await db.exec('INSERT INTO appointments VALUES ($1,$2,$3,$4,$5)', [a.id,a.title,a.date,a.time,a.operator]);
-    if (data.todos) for (const t of data.todos) await db.exec('INSERT INTO todos (id, title, completed, priority, due_date, created_at) VALUES ($1,$2,$3,$4,$5,$6)', [t.id, t.title, t.completed ?? false, t.priority || 'medium', t.due_date || null, t.created_at || new Date().toISOString()]);
+    if (data.todos) for (const t of data.todos) await db.exec('INSERT INTO todos (id, title, completed, priority, due_date, notes, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', [t.id, t.title, t.completed ?? false, t.priority || 'medium', t.due_date || null, t.notes || '', t.created_at || new Date().toISOString()]);
     if (data.invoices) for (const i of data.invoices) await db.exec('INSERT INTO invoices (id, customer, amount, status, due_date, notes, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', [i.id, i.customer, i.amount, i.status || 'pending', i.due_date || null, i.notes || '', i.created_at || new Date().toISOString()]);
     io.emit('state_sync', await db.getState());
     res.json({success:true, message:'Ripristino completato'});

@@ -4,7 +4,7 @@ import {
   Settings, BookOpen, ArrowLeft, Radio, Zap, Sun, Shield,
   Plus, Trash2, X, Check, Minus, RotateCcw, Package, Wrench, Lightbulb, Server, Battery, Plug, WifiOff, Pencil,
   Calendar, ChevronLeft, ChevronRight, Star, Database,
-  ListTodo, CheckCircle, Circle
+  ListTodo, CheckCircle, Circle, Receipt, DollarSign
 } from 'lucide-react';
 
 const ICONS = { Radio, Zap, Sun, Shield, Package, Wrench, Lightbulb, Server, Battery, Plug };
@@ -20,7 +20,7 @@ export default function App() {
   
   // ✅ STATI MAGAZZINO V2.0
   const [selectedDept, setSelectedDept] = useState(null);
-  const [data, setData] = useState({ departments: [], articles: [], history: [] });
+  const [data, setData] = useState({ departments: [], articles: [], history: [], invoices: [] });
   const [conn, setConn] = useState('disconnected');
   const [auth, setAuth] = useState({ open: false, key: '', err: false });
   const [modal, setModal] = useState({ isOpen: false, type: 'load', deptId: '', articleId: '', descrizione: '', qty: '1', customer: '', origin: '', targetType: 'N', newQtyN: '', newQtyR: '' });
@@ -45,6 +45,11 @@ export default function App() {
   const [todos, setTodos] = useState([]);
   const [todoModal, setTodoModal] = useState({ open: false, editId: null, title: '', priority: 'medium', due_date: '' });
   const [todoFilter, setTodoFilter] = useState('all');
+
+  // ✅ STATI FATTURE
+  const [invoices, setInvoices] = useState([]);
+  const [invoiceModal, setInvoiceModal] = useState({ open: false, editId: null, customer: '', amount: '', description: '', status: 'pending' });
+  const [invoiceView, setInvoiceView] = useState('pending');
   
   const sock = useRef(null);
   const holdTimer = useRef(null);
@@ -91,11 +96,12 @@ export default function App() {
     });
     s.on('sync_appts', (st) => setAppointments(st.appointments || []));
     s.on('sync_todos', (st) => setTodos(st.todos || []));
+    s.on('sync_invoices', (st) => setInvoices(st.invoices || []));
   };
 
-  // ✅ 1. CORREZIONE PULSANTE BACK (Aggiunto 'history')
+  // ✅ 1. CORREZIONE PULSANTE BACK
   const goBack = () => {
-    if (view === 'warehouse' || view === 'agenda' || view === 'settings_global' || view === 'todos' || view === 'history') setView('main');
+    if (view === 'warehouse' || view === 'agenda' || view === 'settings_global' || view === 'todos' || view === 'history' || view === 'invoices_list') setView('main');
     else if (view === 'dept' || view === 'settings') setView('warehouse');
   };
 
@@ -131,6 +137,15 @@ export default function App() {
     for (const [deptId, arts] of Object.entries(data.articles)) arts.forEach(a => flat.push({ ...a, dept_id: deptId }));
     return flat.sort((a, b) => a.descrizione.localeCompare(b.descrizione));
   }, [data.articles]);
+
+  // ✅ MEMO PER IL FILTRAGGIO DEI TODO (Risolve il problema di sintassi)
+  const filteredTodos = useMemo(() => {
+    return todos.filter(t => {
+      if (todoFilter === 'active') return !t.completed;
+      if (todoFilter === 'completed') return t.completed;
+      return true;
+    });
+  }, [todos, todoFilter]);
 
   const openModal = (d, a, t) => {
     const art = data.articles[d]?.find(x => x.id === a);
@@ -202,6 +217,37 @@ export default function App() {
     sock.current.emit('delete_todo', { id });
   };
 
+  const handleAddInvoice = () => {
+    if (!invoiceModal.customer.trim() || !invoiceModal.amount) return alert('Compila cliente e importo');
+    const payload = {
+      id: invoiceModal.editId || `inv_${Date.now()}`,
+      customer: invoiceModal.customer.trim(),
+      amount: parseFloat(invoiceModal.amount),
+      notes: invoiceModal.description || '',
+      status: invoiceModal.status
+    };
+    sock.current.emit(invoiceModal.editId ? 'update_invoice' : 'add_invoice', payload);
+    setInvoiceModal({ open: false, editId: null, customer: '', amount: '', description: '', status: 'pending' });
+  };
+  const handleDeleteInvoice = (id) => {
+    if (confirm('Eliminare questa fattura?')) {
+      sock.current.emit('delete_invoice', { id });
+    }
+  };
+  const handleToggleInvoice = (id, currentStatus) => {
+    const invoice = invoices.find(i => i.id === id);
+    if (!invoice) return;
+    const newStatus = currentStatus === 'pending' ? 'issued' : 'pending';
+    sock.current.emit('update_invoice', {
+      id,
+      customer: invoice.customer,
+      amount: invoice.amount,
+      status: newStatus,
+      due_date: invoice.due_date,
+      notes: invoice.notes
+    });
+  };
+
   const DeptView = () => {
     const arts = useMemo(() => [...(data.articles[selectedDept?.id] || [])].sort((a, b) => a.descrizione.localeCompare(b.descrizione)), [data, selectedDept]);
     return (
@@ -217,7 +263,7 @@ export default function App() {
           <div className="flex-1 overflow-y-auto touch-pan-y">
             {arts.length === 0 ? <div className="p-8 text-center text-gray-400">Nessun articolo</div> : arts.map(i => (
               <div key={i.id} className="grid grid-cols-12 gap-2 items-center px-4 py-3 border-b border-gray-700/50 hover:bg-gray-700/20 transition select-none">
-                <div className="col-span-5 min-w-0 text-gray-200 font-medium truncate text-sm">{i.descrizione}</div>
+                <div className="col-span-5 min-w-0 text-gray-200 font-medium overflow-x-auto whitespace-nowrap text-sm">{i.descrizione}</div>
                 <div className={`col-span-2 text-center text-base font-bold tabular-nums ${i.qtyNuovo < 0 ? 'text-red-400' : 'text-green-400'}`}>{i.qtyNuovo}</div>
                 <div className={`col-span-2 text-center text-base font-bold tabular-nums ${i.qtyRigenerato < 0 ? 'text-red-400' : 'text-yellow-400'}`}>{i.qtyRigenerato}</div>
                 <div className="col-span-3 flex justify-end gap-2">
@@ -273,11 +319,10 @@ export default function App() {
         </main>
       )}
 
-      {/* ✅ SEZIONE HOME (GRID CON TODO LARGHEZZA DOPPIA) */}
+      {/* ✅ SEZIONE HOME */}
       {view === 'main' && (
         <main className="flex flex-col items-center justify-center h-[calc(100vh-56px)] p-4 max-w-lg mx-auto">
           <div className="grid grid-cols-2 gap-4 w-full">
-            {/* ── FILA 1 ── */}
             <button onClick={() => setView('warehouse')} className="w-full p-5 bg-gray-800 rounded-2xl border border-gray-700 hover:border-blue-500 transition flex flex-col items-center justify-center gap-2 active:scale-95 text-center min-h-[150px]">
               <Package className="w-10 h-10 text-blue-400"/>
               <span className="text-xl font-bold">Magazzino</span>
@@ -288,12 +333,15 @@ export default function App() {
               <span className="text-xl font-bold">Calendario</span>
               <span className="text-gray-400 text-xs line-clamp-2">Appuntamenti operatori</span>
             </button>
-
-            {/* ── FILA 2 ── */}
-            <button onClick={() => setView('todos')} className="col-span-2 w-full p-5 bg-gray-800 rounded-2xl border border-gray-700 hover:border-orange-500 transition flex flex-col items-center justify-center gap-2 active:scale-95 text-center min-h-[150px]">
+            <button onClick={() => setView('todos')} className="w-full p-5 bg-gray-800 rounded-2xl border border-gray-700 hover:border-orange-500 transition flex flex-col items-center justify-center gap-2 active:scale-95 text-center min-h-[150px]">
               <ListTodo className="w-10 h-10 text-orange-400"/>
               <span className="text-xl font-bold">ToDo</span>
               <span className="text-gray-400 text-xs line-clamp-2">Attività e priorità</span>
+            </button>
+            <button onClick={() => { setInvoiceView('pending'); setView('invoices_list'); }} className="w-full p-5 bg-gray-800 rounded-2xl border border-gray-700 hover:border-green-500 transition flex flex-col items-center justify-center gap-2 active:scale-95 text-center min-h-[150px]">
+              <Receipt className="w-10 h-10 text-green-400"/>
+              <span className="text-xl font-bold">Fatture e Incassi</span>
+              <span className="text-gray-400 text-xs line-clamp-2">Gestione fatture</span>
             </button>
           </div>
         </main>
@@ -335,9 +383,9 @@ export default function App() {
                   return (
                     <div key={h.id} className={`grid grid-cols-12 gap-2 items-center px-4 py-3 border-b border-gray-700/50 hover:bg-gray-600/20 text-sm ${bg}`}>
                       <div className="col-span-3 text-gray-400 truncate">{h.date}</div>
-                      <div className="col-span-3 text-gray-200 truncate">{h.descrizione}</div>
+                      <div className="col-span-3 text-gray-200 overflow-x-auto whitespace-nowrap">{h.descrizione}</div>
                       <div className={`col-span-2 text-center font-semibold tabular-nums ${c}`}>{q}</div>
-                      <div className="col-span-4 text-gray-300 truncate">{d}</div>
+                      <div className="col-span-4 text-gray-300 overflow-x-auto whitespace-nowrap">{d}</div>
                     </div>
                   );
                 })
@@ -346,7 +394,46 @@ export default function App() {
           </div>
         </main>
       )}
-      
+
+      {view === 'invoices_list' && (
+        <main className="flex flex-col h-[calc(100vh-56px)] p-4 pb-20">
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-xl font-bold flex gap-2 items-center"><Receipt className="w-6 h-6 text-green-400"/>Fatture</h2>
+            <div className="flex gap-1 bg-gray-800 p-1 rounded-lg">
+              {['pending','issued'].map(f => (
+                <button key={f} onClick={()=>setInvoiceView(f)} className={`px-3 py-1 rounded-md text-xs font-medium transition ${invoiceView===f?'bg-gray-700 text-white':'text-gray-400 hover:text-white'}`}>
+                  {f==='pending'?'Da emettere':'Emesse'}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex-1 bg-gray-800 rounded-xl border border-gray-700 overflow-y-auto space-y-2 p-3">
+            {invoices.filter(i => i.status === invoiceView).length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-gray-500"><Receipt className="w-12 h-12 mb-2 opacity-50"/><span>Nessuna fattura</span></div>
+            ) : (
+              invoices.filter(i => i.status === invoiceView).map(inv => (
+                <div key={inv.id} className={`flex flex-col gap-2 p-3 bg-gray-900/50 rounded-xl border ${inv.status === 'issued' ? 'border-gray-700 opacity-70' : 'border-gray-600'} transition`}>
+                  <div className="flex items-center gap-3">
+                    <button onClick={() => handleToggleInvoice(inv.id, inv.status)} className="flex-shrink-0">
+                      {inv.status === 'issued' ? <CheckCircle className="w-6 h-6 text-green-400"/> : <Circle className="w-6 h-6 text-gray-400"/>}
+                    </button>
+                    <div className="flex-1 min-w-0" onClick={() => setInvoiceModal({ open: true, editId: inv.id, customer: inv.customer, amount: inv.amount, description: inv.notes || '', status: inv.status })}>
+                      <p className={`font-medium ${inv.status === 'issued' ? 'line-through text-gray-500' : 'text-gray-200'}`}>{inv.customer}</p>
+                    </div>
+                    <button onClick={() => handleDeleteInvoice(inv.id)} className="p-2 text-gray-500 hover:text-red-400 transition"><Trash2 className="w-4 h-4"/></button>
+                  </div>
+                  <div className="pl-9 space-y-1 text-sm">
+                    <p className="text-gray-400">Importo: <span className="text-gray-200">€{parseFloat(inv.amount).toFixed(2)}</span></p>
+                    <p className="text-gray-400">Descrizione: <span className="text-gray-200">{inv.notes || '-'}</span></p>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <button onClick={() => setInvoiceModal({ open: true, editId: null, customer: '', amount: '', description: '', status: 'pending' })} className="fixed bottom-6 right-6 z-30 w-14 h-14 rounded-full bg-green-600 hover:bg-green-500 text-white shadow-lg flex items-center justify-center active:scale-95"><Plus className="w-7 h-7"/></button>
+        </main>
+      )}
+
       {view === 'settings' && (
         <main className="flex flex-col h-[calc(100vh-56px)] p-4 pb-4">
           <h2 className="text-xl font-bold mb-4">Gestione Reparti</h2>
@@ -384,7 +471,7 @@ export default function App() {
         </main>
       )}
 
-      {/* ✅ VIEW TO-DO */}
+      {/* ✅ VIEW TO-DO CORRETTA */}
       {view === 'todos' && (
         <main className="flex flex-col h-[calc(100vh-56px)] p-4 pb-20">
           <div className="flex justify-between items-center mb-4">
@@ -398,10 +485,10 @@ export default function App() {
             </div>
           </div>
           <div className="flex-1 bg-gray-800 rounded-xl border border-gray-700 overflow-y-auto space-y-2 p-3">
-            {todos.filter(t => todoFilter === 'all' ? true : todoFilter === 'active' ? !t.completed : t.completed).length === 0 ? (
+            {filteredTodos.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-gray-500"><ListTodo className="w-12 h-12 mb-2 opacity-50"/><span>Nessuna attività</span></div>
             ) : (
-              todos.filter(t => todoFilter === 'all' ? true : todoFilter === 'active' ? !t.completed : t.completed).map(todo => (
+              filteredTodos.map(todo => (
                 <div key={todo.id} className={`flex items-center gap-3 p-3 bg-gray-900/50 rounded-xl border ${todo.completed ? 'border-gray-700 opacity-70' : 'border-gray-600'} transition`}>
                   <button onClick={() => handleToggleTodo(todo.id, todo.completed)} className="flex-shrink-0">
                     {todo.completed ? <CheckCircle className="w-6 h-6 text-green-400"/> : <Circle className="w-6 h-6 text-gray-400"/>}
@@ -422,7 +509,7 @@ export default function App() {
         </main>
       )}
 
-      {/* ✅ VIEW AGENDA CON AGGIUNTA DATA SELEZIONATA */}
+      {/* ✅ VIEW AGENDA */}
       {view === 'agenda' && (
         <div className="flex flex-col h-[calc(100vh-56px)] bg-gray-900 overflow-hidden">
           <div className="bg-gray-800 p-4 border-b border-gray-700 z-10 shadow-lg flex-shrink-0" onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
@@ -441,7 +528,6 @@ export default function App() {
                 return (<button key={i} onClick={() => d.date && setSelectedDate(d.date)} disabled={!d.date} className={`h-12 w-full rounded-lg border flex flex-col items-center justify-center relative transition ${dayClass}`}>{d.day}{hasAppt(d.date) && <Star className="w-3 h-3 text-yellow-400 absolute top-1 right-1"/>}</button>);
               })}
             </div>
-            {/* ✅ 2. AGGIUNTA DATA SELEZIONATA SOTTO IL CALENDARIO */}
             <div className="text-center text-sm font-semibold text-blue-400 mt-3 bg-gray-900/40 py-1.5 rounded-lg border border-gray-700/50">
               Selezionato: {selectedDate ? selectedDate.split('-').reverse().join('/') : '-'}
             </div>
@@ -450,7 +536,7 @@ export default function App() {
             {appointments.filter(a => a.date === selectedDate).sort((a,b) => a.time.localeCompare(b.time)).map(appt => (
               <div key={appt.id} className="bg-gray-800 rounded-xl border border-gray-700 p-4 flex items-center gap-4">
                 <span className="text-lg font-bold text-gray-200 w-12">{appt.time}</span>
-                <span className="flex-1 truncate text-gray-300 font-medium">{appt.title}</span>
+                <span className="flex-1 overflow-x-auto whitespace-nowrap text-gray-300 font-medium">{appt.title}</span>
                 <div className="flex gap-1">{(appt.operator === 'A' || appt.operator === 'AC') && <span className="px-2 py-1 rounded text-xs font-bold bg-red-500/20 text-red-400 border border-red-500/30">A</span>}{(appt.operator === 'C' || appt.operator === 'AC') && <span className="px-2 py-1 rounded text-xs font-bold bg-green-500/20 text-green-400 border border-green-500/30">C</span>}</div>
                 <button onClick={() => { setEditAppt({ ...appt }); setAgendaModal(true); }} className="p-2 text-gray-400 hover:text-white rounded-lg hover:bg-gray-700"><Pencil className="w-4 h-4"/></button>
               </div>
@@ -582,7 +668,7 @@ export default function App() {
               ) : (
                 allArticles.map(art => (
                   <div key={art.id} className="flex justify-between items-center p-3 bg-gray-900/50 rounded-xl border border-gray-700">
-                    <span className="text-gray-200 truncate mr-3 text-sm font-medium">{art.descrizione}</span>
+                    <span className="text-gray-200 overflow-x-auto whitespace-nowrap mr-3 text-sm font-medium">{art.descrizione}</span>
                     <button onClick={() => { setInventoryModal(false); openModal(art.dept_id, art.id, 'realignment'); }} className="p-2 rounded-lg transition text-white/60 hover:bg-white/10 hover:text-white active:scale-90">
                       <Wrench className="w-4 h-4"/>
                     </button>
@@ -637,6 +723,22 @@ export default function App() {
             <div className="flex gap-3">
               <button onClick={() => setTodoModal({ open: false, editId: null, title: '', priority: 'medium', due_date: '' })} className="flex-1 py-3 bg-gray-700 rounded-xl">Annulla</button>
               <button onClick={handleAddTodo} className="flex-1 py-3 bg-orange-600 hover:bg-orange-500 rounded-xl font-bold">Salva</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modale Fatture */}
+      {invoiceModal.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur p-4" onClick={() => setInvoiceModal({ open: false, editId: null, customer: '', amount: '', description: '', status: 'pending' })}>
+          <div className="w-full max-w-md bg-gray-800 rounded-2xl p-5 border border-gray-700 shadow-2xl" onClick={e => e.stopPropagation()}>
+            <h3 className="text-lg font-bold mb-4">📄 {invoiceModal.editId ? 'Modifica Fattura' : 'Nuova Fattura'}</h3>
+            <input type="text" placeholder="Cliente" value={invoiceModal.customer} onChange={e => setInvoiceModal(p => ({...p, customer: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white focus:ring-2 focus:ring-green-500 outline-none"/>
+            <input type="number" placeholder="Importo" value={invoiceModal.amount} onChange={e => setInvoiceModal(p => ({...p, amount: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white focus:ring-2 focus:ring-green-500 outline-none"/>
+            <textarea placeholder="Descrizione" value={invoiceModal.description} onChange={e => setInvoiceModal(p => ({...p, description: e.target.value}))} rows="5" className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white focus:ring-2 focus:ring-green-500 outline-none resize-none"/>
+            <div className="flex gap-3">
+              <button onClick={() => setInvoiceModal({ open: false, editId: null, customer: '', amount: '', description: '', status: 'pending' })} className="flex-1 py-3 bg-gray-700 rounded-xl">Annulla</button>
+              <button onClick={handleAddInvoice} className="flex-1 py-3 bg-green-600 hover:bg-green-500 rounded-xl font-bold">Salva</button>
             </div>
           </div>
         </div>
