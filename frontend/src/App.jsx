@@ -4,7 +4,7 @@ import {
   Settings, BookOpen, ArrowLeft, Radio, Zap, Sun, Shield,
   Plus, Trash2, X, Check, Minus, RotateCcw, Package, Wrench, Lightbulb, Server, Battery, Plug, WifiOff, Pencil,
   Calendar, ChevronLeft, ChevronRight, Star, Database,
-  ListTodo, CheckCircle, Circle, Receipt, DollarSign
+  ListTodo, CheckCircle, Circle, Receipt, DollarSign, FileText
 } from 'lucide-react';
 
 const ICONS = { Radio, Zap, Sun, Shield, Package, Wrench, Lightbulb, Server, Battery, Plug };
@@ -14,6 +14,16 @@ const getLocalDate = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
+
+const fmtEUR = (v) => `€${(parseFloat(v) || 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const fmtDate = (v) => v ? String(v).slice(0, 10).split('-').reverse().join('/') : '-';
+const daysUntil = (v) => {
+  if (!v) return null;
+  const today = new Date(getLocalDate() + 'T00:00:00');
+  const due = new Date(String(v).slice(0, 10) + 'T00:00:00');
+  return Math.round((due - today) / 86400000);
+};
+const parseAmount = (v) => parseFloat(String(v ?? '').replace(',', '.'));
 
 export default function App() {
   const [view, setView] = useState('main');
@@ -51,6 +61,18 @@ export default function App() {
   const [invoiceModal, setInvoiceModal] = useState({ open: false, editId: null, customer: '', amount: '', description: '', status: 'pending' });
   const [invoiceView, setInvoiceView] = useState('pending');
   const [textPreview, setTextPreview] = useState({ open: false, text: '' });
+
+  // ✅ STATI REPORT (scadenze lavoro, fatture aperte, cedolini)
+  const [reportTab, setReportTab] = useState('deadlines');
+  const [reportDeadlines, setReportDeadlines] = useState([]);
+  const [reportOpenInvoices, setReportOpenInvoices] = useState([]);
+  const [reportPayslips, setReportPayslips] = useState([]);
+  const [reportMeta, setReportMeta] = useState({});
+  const [payslipYear, setPayslipYear] = useState(null);
+  const [deadlineModal, setDeadlineModal] = useState({ open: false, editId: null, title: '', amount: '', due_date: '', category: '', notes: '' });
+  const [openInvModal, setOpenInvModal] = useState({ open: false, editId: null, number: '', customer: '', amount: '', due_date: '', notes: '' });
+  const [payslipModal, setPayslipModal] = useState({ open: false, editId: null, year: '', period: '', sort: '', net: '', status: 'paid', ade_status: '', notes: '' });
+  const [metaModal, setMetaModal] = useState({ open: false, ferie: '', tfr: '', updated_at: '' });
   
   const sock = useRef(null);
   const holdTimer = useRef(null);
@@ -94,15 +116,23 @@ export default function App() {
         (arts[a.dept_id] = arts[a.dept_id] || []).push(a);
       });
       setData({ ...st, articles: arts, departments: st.departments.map(d => ({ ...d, icon: ICONS[d.icon] || Package })) });
+      if (st.reportDeadlines) setReportDeadlines(st.reportDeadlines);
+      if (st.reportOpenInvoices) setReportOpenInvoices(st.reportOpenInvoices);
+      if (st.reportPayslips) setReportPayslips(st.reportPayslips);
+      if (st.reportMeta) setReportMeta(Object.fromEntries(st.reportMeta.map(m => [m.key, m.value])));
     });
     s.on('sync_appts', (st) => setAppointments(st.appointments || []));
     s.on('sync_todos', (st) => setTodos(st.todos || []));
     s.on('sync_invoices', (st) => setInvoices(st.invoices || []));
+    s.on('sync_report_deadlines', (st) => setReportDeadlines(st.reportDeadlines || []));
+    s.on('sync_report_open_invoices', (st) => setReportOpenInvoices(st.reportOpenInvoices || []));
+    s.on('sync_report_payslips', (st) => setReportPayslips(st.reportPayslips || []));
+    s.on('sync_report_meta', (st) => setReportMeta(Object.fromEntries((st.reportMeta || []).map(m => [m.key, m.value]))));
   };
 
   // ✅ 1. CORREZIONE PULSANTE BACK
   const goBack = () => {
-    if (view === 'warehouse' || view === 'agenda' || view === 'settings_global' || view === 'todos' || view === 'history' || view === 'invoices_list') setView('main');
+    if (view === 'warehouse' || view === 'agenda' || view === 'settings_global' || view === 'todos' || view === 'history' || view === 'report') setView('main');
     else if (view === 'dept' || view === 'settings') setView('warehouse');
   };
 
@@ -249,6 +279,55 @@ export default function App() {
     });
   };
 
+  // ✅ HANDLERS REPORT
+  const sortedDeadlines = useMemo(() => [...reportDeadlines].sort((a, b) =>
+    String(a.due_date || '9999').localeCompare(String(b.due_date || '9999'))), [reportDeadlines]);
+  const deadlinesTotal = reportDeadlines.reduce((t, d) => t + (parseFloat(d.amount) || 0), 0);
+  const openInvoicesTotal = reportOpenInvoices.reduce((t, i) => t + (parseFloat(i.amount) || 0), 0);
+  const payslipYears = useMemo(() => [...new Set(reportPayslips.map(x => x.year))].sort((a, b) => b - a), [reportPayslips]);
+  const activePayslipYear = payslipYears.includes(payslipYear) ? payslipYear : payslipYears[0];
+  const yearPayslips = reportPayslips.filter(x => x.year === activePayslipYear).sort((a, b) => (a.sort || 0) - (b.sort || 0));
+  const blockedPayslips = reportPayslips.filter(x => x.status === 'blocked');
+  const blockedNet = blockedPayslips.reduce((t, x) => t + (parseFloat(x.net) || 0), 0);
+  const blockedAdePending = blockedPayslips.filter(x => x.ade_status === 'pending')
+    .reduce((t, x) => t + (parseFloat(x.net) || 0) * 0.10, 0);
+
+  const saveDeadline = () => {
+    if (!deadlineModal.title.trim()) return alert('Inserisci un titolo');
+    const amount = deadlineModal.amount === '' ? null : parseAmount(deadlineModal.amount);
+    if (amount !== null && !Number.isFinite(amount)) return alert('Importo non valido');
+    sock.current.emit(deadlineModal.editId ? 'update_report_deadline' : 'add_report_deadline', {
+      id: deadlineModal.editId || `rd_${Date.now()}`, title: deadlineModal.title.trim(), amount,
+      due_date: deadlineModal.due_date || null, category: deadlineModal.category.trim(), notes: deadlineModal.notes.trim()
+    });
+    setDeadlineModal({ open: false, editId: null, title: '', amount: '', due_date: '', category: '', notes: '' });
+  };
+  const saveOpenInvoice = () => {
+    const amount = parseAmount(openInvModal.amount);
+    if (!openInvModal.customer.trim() || !Number.isFinite(amount)) return alert('Compila cliente e importo');
+    sock.current.emit(openInvModal.editId ? 'update_report_open_invoice' : 'add_report_open_invoice', {
+      id: openInvModal.editId || `roi_${Date.now()}`, number: openInvModal.number.trim(),
+      customer: openInvModal.customer.trim(), amount, due_date: openInvModal.due_date || null, notes: openInvModal.notes.trim()
+    });
+    setOpenInvModal({ open: false, editId: null, number: '', customer: '', amount: '', due_date: '', notes: '' });
+  };
+  const savePayslip = () => {
+    const year = parseInt(payslipModal.year, 10), net = parseAmount(payslipModal.net);
+    if (!year || !payslipModal.period.trim() || !Number.isFinite(net)) return alert('Compila anno, periodo e netto');
+    sock.current.emit(payslipModal.editId ? 'update_report_payslip' : 'add_report_payslip', {
+      id: payslipModal.editId || `rp_${Date.now()}`, year, period: payslipModal.period.trim(),
+      sort: parseInt(payslipModal.sort, 10) || 0, net, status: payslipModal.status,
+      ade_status: payslipModal.ade_status, notes: payslipModal.notes.trim()
+    });
+    setPayslipYear(year);
+    setPayslipModal({ open: false, editId: null, year: '', period: '', sort: '', net: '', status: 'paid', ade_status: '', notes: '' });
+  };
+  const saveMeta = () => {
+    ['ferie', 'tfr', 'updated_at'].forEach(k =>
+      sock.current.emit('set_report_meta', { key: k, value: metaModal[k].trim() }));
+    setMetaModal({ open: false, ferie: '', tfr: '', updated_at: '' });
+  };
+
   const DeptView = () => {
     const arts = useMemo(() => [...(data.articles[selectedDept?.id] || [])].sort((a, b) => a.descrizione.localeCompare(b.descrizione)), [data, selectedDept]);
     return (
@@ -339,10 +418,10 @@ export default function App() {
               <span className="text-xl font-bold">ToDo</span>
               <span className="text-gray-400 text-xs line-clamp-2">Attività e priorità</span>
             </button>
-            <button onClick={() => { setInvoiceView('pending'); setView('invoices_list'); }} className="w-full p-5 bg-gray-800 rounded-2xl border border-gray-700 hover:border-green-500 transition flex flex-col items-center justify-center gap-2 active:scale-95 text-center min-h-[150px]">
-              <Receipt className="w-10 h-10 text-green-400"/>
-              <span className="text-xl font-bold">Fatture e Incassi</span>
-              <span className="text-gray-400 text-xs line-clamp-2">Gestione fatture</span>
+            <button onClick={() => { setReportTab('deadlines'); setView('report'); }} className="w-full p-5 bg-gray-800 rounded-2xl border border-gray-700 hover:border-green-500 transition flex flex-col items-center justify-center gap-2 active:scale-95 text-center min-h-[150px]">
+              <FileText className="w-10 h-10 text-green-400"/>
+              <span className="text-xl font-bold">Report</span>
+              <span className="text-gray-400 text-xs line-clamp-2">Scadenze, fatture aperte, cedolini</span>
             </button>
           </div>
         </main>
@@ -396,8 +475,125 @@ export default function App() {
         </main>
       )}
 
-      {view === 'invoices_list' && (
-        <main className="flex flex-col h-[calc(100vh-56px)] p-4 pb-20">
+      {view === 'report' && (
+        <div className="flex flex-col h-[calc(100vh-56px)]">
+          <div className="flex gap-1 bg-gray-800 p-1 m-4 mb-0 rounded-lg overflow-x-auto">
+            {[['deadlines','Scadenze'],['open_invoices','Fatture aperte'],['payslips','Cedolini'],['invoices','Fatture e Incassi']].map(([k, label]) => (
+              <button key={k} onClick={() => setReportTab(k)} className={`flex-1 whitespace-nowrap px-3 py-2 rounded-md text-xs font-medium transition ${reportTab===k?'bg-gray-700 text-white':'text-gray-400 hover:text-white'}`}>{label}</button>
+            ))}
+          </div>
+
+          {reportTab === 'deadlines' && (
+            <main className="flex flex-col flex-1 p-4 pb-20 overflow-hidden">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-xl font-bold flex gap-2 items-center"><Calendar className="w-6 h-6 text-green-400"/>Scadenze lavoro</h2>
+                <span className="text-sm text-gray-300">Totale <span className="font-bold text-white">{fmtEUR(deadlinesTotal)}</span></span>
+              </div>
+              <div className="flex-1 bg-gray-800 rounded-xl border border-gray-700 overflow-y-auto space-y-2 p-3">
+                {sortedDeadlines.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center text-gray-500"><Calendar className="w-12 h-12 mb-2 opacity-50"/><span>Nessuna scadenza</span></div>
+                ) : sortedDeadlines.map(d => {
+                  const days = daysUntil(d.due_date);
+                  return (
+                    <div key={d.id} className="flex items-center gap-3 p-3 bg-gray-900/50 rounded-xl border border-gray-600">
+                      <div className="flex-1 min-w-0 cursor-pointer" onClick={() => setDeadlineModal({ open: true, editId: d.id, title: d.title, amount: d.amount ?? '', due_date: d.due_date ? String(d.due_date).slice(0,10) : '', category: d.category || '', notes: d.notes || '' })}>
+                        <p className="font-medium text-gray-200 truncate">{d.title}</p>
+                        <p className="text-xs text-gray-400 mt-1">
+                          {fmtDate(d.due_date)}{d.category ? ` · ${d.category}` : ''}{d.notes ? ` · ${d.notes}` : ''}
+                          {days !== null && <span className={`ml-2 px-1.5 py-0.5 rounded ${days < 0 ? 'bg-red-500/15 text-red-400' : days <= 7 ? 'bg-yellow-500/15 text-yellow-400' : 'bg-gray-700 text-gray-300'}`}>{days < 0 ? `Scaduta da ${-days}g` : days === 0 ? 'Oggi' : `tra ${days}g`}</span>}
+                        </p>
+                      </div>
+                      {d.amount !== null && d.amount !== undefined && <span className="font-semibold text-gray-100 tabular-nums">{fmtEUR(d.amount)}</span>}
+                      <button onClick={() => confirm('Segnare come saldata ed eliminare?') && sock.current.emit('delete_report_deadline', { id: d.id })} className="p-2 text-gray-500 hover:text-red-400 transition"><Trash2 className="w-4 h-4"/></button>
+                    </div>
+                  );
+                })}
+              </div>
+              <button onClick={() => setDeadlineModal({ open: true, editId: null, title: '', amount: '', due_date: '', category: '', notes: '' })} className="fixed bottom-6 right-6 z-30 w-14 h-14 rounded-full bg-green-600 hover:bg-green-500 text-white shadow-lg flex items-center justify-center active:scale-95"><Plus className="w-7 h-7"/></button>
+            </main>
+          )}
+
+          {reportTab === 'open_invoices' && (
+            <main className="flex flex-col flex-1 p-4 pb-20 overflow-hidden">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-xl font-bold flex gap-2 items-center"><Receipt className="w-6 h-6 text-green-400"/>Fatture aperte</h2>
+                <span className="text-sm text-gray-300">Da incassare <span className="font-bold text-white">{fmtEUR(openInvoicesTotal)}</span></span>
+              </div>
+              <div className="flex-1 bg-gray-800 rounded-xl border border-gray-700 overflow-y-auto space-y-2 p-3">
+                {reportOpenInvoices.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center text-gray-500"><Receipt className="w-12 h-12 mb-2 opacity-50"/><span>Nessuna fattura aperta</span></div>
+                ) : [...reportOpenInvoices].sort((a,b) => String(a.due_date || '9999').localeCompare(String(b.due_date || '9999'))).map(i => {
+                  const days = daysUntil(i.due_date);
+                  return (
+                    <div key={i.id} className="flex items-center gap-3 p-3 bg-gray-900/50 rounded-xl border border-gray-600">
+                      <div className="flex-1 min-w-0 cursor-pointer" onClick={() => setOpenInvModal({ open: true, editId: i.id, number: i.number || '', customer: i.customer, amount: i.amount, due_date: i.due_date ? String(i.due_date).slice(0,10) : '', notes: i.notes || '' })}>
+                        <p className="font-medium text-gray-200 truncate">{i.number ? `${i.number} · ` : ''}{i.customer}</p>
+                        <p className="text-xs text-gray-400 mt-1">Scadenza {fmtDate(i.due_date)}{i.notes ? ` · ${i.notes}` : ''}
+                          {days !== null && days < 0 && <span className="ml-2 px-1.5 py-0.5 rounded bg-red-500/15 text-red-400">Scaduta da {-days}g</span>}
+                        </p>
+                      </div>
+                      <span className="font-semibold text-gray-100 tabular-nums">{fmtEUR(i.amount)}</span>
+                      <button onClick={() => confirm('Segnare come incassata ed eliminare?') && sock.current.emit('delete_report_open_invoice', { id: i.id })} className="p-2 text-gray-500 hover:text-red-400 transition"><Trash2 className="w-4 h-4"/></button>
+                    </div>
+                  );
+                })}
+              </div>
+              <button onClick={() => setOpenInvModal({ open: true, editId: null, number: '', customer: '', amount: '', due_date: '', notes: '' })} className="fixed bottom-6 right-6 z-30 w-14 h-14 rounded-full bg-green-600 hover:bg-green-500 text-white shadow-lg flex items-center justify-center active:scale-95"><Plus className="w-7 h-7"/></button>
+            </main>
+          )}
+
+          {reportTab === 'payslips' && (
+            <main className="flex flex-col flex-1 p-4 pb-20 overflow-hidden">
+              <div className="flex justify-between items-center mb-3">
+                <h2 className="text-xl font-bold flex gap-2 items-center"><FileText className="w-6 h-6 text-green-400"/>Cedolini</h2>
+                <button onClick={() => setMetaModal({ open: true, ferie: reportMeta.ferie || '', tfr: reportMeta.tfr || '', updated_at: reportMeta.updated_at || '' })} className="p-2 text-gray-500 hover:text-gray-300 transition" title="Modifica ferie/TFR"><Pencil className="w-4 h-4"/></button>
+              </div>
+              {(reportMeta.ferie || reportMeta.tfr || reportMeta.updated_at) && (
+                <p className="text-xs text-gray-400 mb-3">
+                  {reportMeta.ferie ? `Ferie: ${reportMeta.ferie}` : ''}{reportMeta.ferie && reportMeta.tfr ? ' · ' : ''}
+                  {reportMeta.tfr ? `TFR: ${reportMeta.tfr}` : ''}
+                  {reportMeta.updated_at ? ` · Aggiornato: ${reportMeta.updated_at}` : ''}
+                </p>
+              )}
+              {blockedPayslips.length > 0 && (
+                <div className="bg-gray-800 rounded-xl border border-gray-700 p-3 mb-3 text-sm space-y-1">
+                  <p className="font-semibold text-gray-200">Arretrati bloccati: {fmtEUR(blockedNet)}</p>
+                  <p className="text-gray-400">Al dipendente (90%): <span className="text-gray-100 font-medium">{fmtEUR(blockedNet * 0.90)}</span></p>
+                  <p className="text-gray-400">Quota Agenzia Entrate (10%) da disporre: <span className="text-gray-100 font-medium">{fmtEUR(blockedAdePending)}</span></p>
+                </div>
+              )}
+              {payslipYears.length > 0 && (
+                <div className="flex gap-1 bg-gray-800 p-1 rounded-lg mb-3 overflow-x-auto">
+                  {payslipYears.map(y => (
+                    <button key={y} onClick={() => setPayslipYear(y)} className={`flex-1 px-3 py-1.5 rounded-md text-xs font-medium transition ${activePayslipYear===y?'bg-gray-700 text-white':'text-gray-400 hover:text-white'}`}>{y}</button>
+                  ))}
+                </div>
+              )}
+              <div className="flex-1 bg-gray-800 rounded-xl border border-gray-700 overflow-y-auto space-y-2 p-3">
+                {yearPayslips.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center text-gray-500"><FileText className="w-12 h-12 mb-2 opacity-50"/><span>Nessun cedolino</span></div>
+                ) : yearPayslips.map(x => {
+                  const net = parseFloat(x.net) || 0;
+                  return (
+                    <div key={x.id} className="flex items-center gap-3 p-3 bg-gray-900/50 rounded-xl border border-gray-600">
+                      <div className="flex-1 min-w-0 cursor-pointer" onClick={() => setPayslipModal({ open: true, editId: x.id, year: x.year, period: x.period, sort: x.sort ?? '', net: x.net, status: x.status, ade_status: x.ade_status || '', notes: x.notes || '' })}>
+                        <p className="font-medium text-gray-200 truncate">{x.period}
+                          <span className={`ml-2 px-1.5 py-0.5 rounded text-xs ${x.status==='blocked' ? 'bg-yellow-500/15 text-yellow-400' : 'bg-green-500/15 text-green-400'}`}>{x.status==='blocked' ? 'Bloccato' : 'Pagato'}</span>
+                          {x.ade_status && <span className="ml-1 px-1.5 py-0.5 rounded text-xs bg-gray-700 text-gray-300">AdE {x.ade_status==='paid' ? 'pagata' : 'da disporre'}</span>}
+                        </p>
+                        <p className="text-xs text-gray-400 mt-1">Netto {fmtEUR(net)} · AdE 10% {fmtEUR(net * 0.10)} · Dipendente 90% {fmtEUR(net * 0.90)}{x.notes ? ` · ${x.notes}` : ''}</p>
+                      </div>
+                      <button onClick={() => confirm('Eliminare questo cedolino?') && sock.current.emit('delete_report_payslip', { id: x.id })} className="p-2 text-gray-500 hover:text-red-400 transition"><Trash2 className="w-4 h-4"/></button>
+                    </div>
+                  );
+                })}
+              </div>
+              <button onClick={() => setPayslipModal({ open: true, editId: null, year: activePayslipYear || new Date().getFullYear(), period: '', sort: '', net: '', status: 'paid', ade_status: '', notes: '' })} className="fixed bottom-6 right-6 z-30 w-14 h-14 rounded-full bg-green-600 hover:bg-green-500 text-white shadow-lg flex items-center justify-center active:scale-95"><Plus className="w-7 h-7"/></button>
+            </main>
+          )}
+
+          {reportTab === 'invoices' && (
+        <main className="flex flex-col flex-1 p-4 pb-20 overflow-hidden">
           <div className="flex justify-between items-center mb-4">
             <h2 className="text-xl font-bold flex gap-2 items-center"><Receipt className="w-6 h-6 text-green-400"/>Fatture</h2>
             <div className="flex gap-1 bg-gray-800 p-1 rounded-lg">
@@ -433,6 +629,8 @@ export default function App() {
           </div>
           <button onClick={() => setInvoiceModal({ open: true, editId: null, customer: '', amount: '', description: '', status: 'pending' })} className="fixed bottom-6 right-6 z-30 w-14 h-14 rounded-full bg-green-600 hover:bg-green-500 text-white shadow-lg flex items-center justify-center active:scale-95"><Plus className="w-7 h-7"/></button>
         </main>
+          )}
+        </div>
       )}
 
       {view === 'settings' && (
@@ -740,6 +938,84 @@ export default function App() {
             <div className="flex gap-3">
               <button onClick={() => setInvoiceModal({ open: false, editId: null, customer: '', amount: '', description: '', status: 'pending' })} className="flex-1 py-3 bg-gray-700 rounded-xl">Annulla</button>
               <button onClick={handleAddInvoice} className="flex-1 py-3 bg-green-600 hover:bg-green-500 rounded-xl font-bold">Salva</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modali Report */}
+      {deadlineModal.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur p-4" onClick={() => setDeadlineModal({ open: false, editId: null, title: '', amount: '', due_date: '', category: '', notes: '' })}>
+          <div className="w-full max-w-md bg-gray-800 rounded-2xl p-5 border border-gray-700 shadow-2xl" onClick={e => e.stopPropagation()}>
+            <h3 className="text-lg font-bold mb-4">{deadlineModal.editId ? 'Modifica scadenza' : 'Nuova scadenza'}</h3>
+            <input type="text" placeholder="Titolo" value={deadlineModal.title} onChange={e => setDeadlineModal(p => ({...p, title: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <input type="text" inputMode="decimal" placeholder="Importo (facoltativo)" value={deadlineModal.amount} onChange={e => setDeadlineModal(p => ({...p, amount: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <input type="date" value={deadlineModal.due_date} onChange={e => setDeadlineModal(p => ({...p, due_date: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none"/>
+            <input type="text" placeholder="Categoria (es. F24)" value={deadlineModal.category} onChange={e => setDeadlineModal(p => ({...p, category: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <input type="text" placeholder="Note" value={deadlineModal.notes} onChange={e => setDeadlineModal(p => ({...p, notes: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-4 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <div className="flex gap-3">
+              <button onClick={() => setDeadlineModal({ open: false, editId: null, title: '', amount: '', due_date: '', category: '', notes: '' })} className="flex-1 py-3 bg-gray-700 rounded-xl">Annulla</button>
+              <button onClick={saveDeadline} className="flex-1 py-3 bg-green-600 hover:bg-green-500 rounded-xl font-bold">Salva</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {openInvModal.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur p-4" onClick={() => setOpenInvModal({ open: false, editId: null, number: '', customer: '', amount: '', due_date: '', notes: '' })}>
+          <div className="w-full max-w-md bg-gray-800 rounded-2xl p-5 border border-gray-700 shadow-2xl" onClick={e => e.stopPropagation()}>
+            <h3 className="text-lg font-bold mb-4">{openInvModal.editId ? 'Modifica fattura aperta' : 'Nuova fattura aperta'}</h3>
+            <input type="text" placeholder="Numero (es. 1/2026)" value={openInvModal.number} onChange={e => setOpenInvModal(p => ({...p, number: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <input type="text" placeholder="Cliente" value={openInvModal.customer} onChange={e => setOpenInvModal(p => ({...p, customer: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <input type="text" inputMode="decimal" placeholder="Importo" value={openInvModal.amount} onChange={e => setOpenInvModal(p => ({...p, amount: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <input type="date" value={openInvModal.due_date} onChange={e => setOpenInvModal(p => ({...p, due_date: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none"/>
+            <input type="text" placeholder="Note" value={openInvModal.notes} onChange={e => setOpenInvModal(p => ({...p, notes: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-4 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <div className="flex gap-3">
+              <button onClick={() => setOpenInvModal({ open: false, editId: null, number: '', customer: '', amount: '', due_date: '', notes: '' })} className="flex-1 py-3 bg-gray-700 rounded-xl">Annulla</button>
+              <button onClick={saveOpenInvoice} className="flex-1 py-3 bg-green-600 hover:bg-green-500 rounded-xl font-bold">Salva</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {payslipModal.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur p-4" onClick={() => setPayslipModal({ open: false, editId: null, year: '', period: '', sort: '', net: '', status: 'paid', ade_status: '', notes: '' })}>
+          <div className="w-full max-w-md bg-gray-800 rounded-2xl p-5 border border-gray-700 shadow-2xl max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+            <h3 className="text-lg font-bold mb-4">{payslipModal.editId ? 'Modifica cedolino' : 'Nuovo cedolino'}</h3>
+            <div className="grid grid-cols-2 gap-3 mb-3">
+              <input type="number" placeholder="Anno" value={payslipModal.year} onChange={e => setPayslipModal(p => ({...p, year: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+              <input type="number" placeholder="Ordine (1-13)" value={payslipModal.sort} onChange={e => setPayslipModal(p => ({...p, sort: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            </div>
+            <input type="text" placeholder="Periodo (es. Gennaio, 13a)" value={payslipModal.period} onChange={e => setPayslipModal(p => ({...p, period: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <input type="text" inputMode="decimal" placeholder="Netto" value={payslipModal.net} onChange={e => setPayslipModal(p => ({...p, net: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <select value={payslipModal.status} onChange={e => setPayslipModal(p => ({...p, status: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none">
+              <option value="paid">Pagato</option>
+              <option value="blocked">Bloccato</option>
+            </select>
+            <select value={payslipModal.ade_status} onChange={e => setPayslipModal(p => ({...p, ade_status: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none">
+              <option value="">Quota AdE: non indicata</option>
+              <option value="paid">Quota AdE: pagata</option>
+              <option value="pending">Quota AdE: da disporre</option>
+            </select>
+            <input type="text" placeholder="Note" value={payslipModal.notes} onChange={e => setPayslipModal(p => ({...p, notes: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-4 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <div className="flex gap-3">
+              <button onClick={() => setPayslipModal({ open: false, editId: null, year: '', period: '', sort: '', net: '', status: 'paid', ade_status: '', notes: '' })} className="flex-1 py-3 bg-gray-700 rounded-xl">Annulla</button>
+              <button onClick={savePayslip} className="flex-1 py-3 bg-green-600 hover:bg-green-500 rounded-xl font-bold">Salva</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {metaModal.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur p-4" onClick={() => setMetaModal({ open: false, ferie: '', tfr: '', updated_at: '' })}>
+          <div className="w-full max-w-md bg-gray-800 rounded-2xl p-5 border border-gray-700 shadow-2xl" onClick={e => e.stopPropagation()}>
+            <h3 className="text-lg font-bold mb-4">Ferie e TFR</h3>
+            <input type="text" placeholder="Ferie (testo libero)" value={metaModal.ferie} onChange={e => setMetaModal(p => ({...p, ferie: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <input type="text" placeholder="TFR (testo libero)" value={metaModal.tfr} onChange={e => setMetaModal(p => ({...p, tfr: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-3 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <input type="text" placeholder="Aggiornato il" value={metaModal.updated_at} onChange={e => setMetaModal(p => ({...p, updated_at: e.target.value}))} className="w-full bg-gray-900 rounded-lg p-3 mb-4 border border-gray-700 text-white outline-none focus:ring-2 focus:ring-green-500"/>
+            <div className="flex gap-3">
+              <button onClick={() => setMetaModal({ open: false, ferie: '', tfr: '', updated_at: '' })} className="flex-1 py-3 bg-gray-700 rounded-xl">Annulla</button>
+              <button onClick={saveMeta} className="flex-1 py-3 bg-green-600 hover:bg-green-500 rounded-xl font-bold">Salva</button>
             </div>
           </div>
         </div>
