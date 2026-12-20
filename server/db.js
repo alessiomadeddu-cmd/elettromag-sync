@@ -16,6 +16,10 @@ export default {
       CREATE TABLE IF NOT EXISTS appointments (id TEXT PRIMARY KEY, title TEXT NOT NULL, date TEXT NOT NULL, time TEXT NOT NULL, operator TEXT NOT NULL CHECK (operator IN ('A', 'C', 'AC')));
       CREATE TABLE IF NOT EXISTS todos (id TEXT PRIMARY KEY, title TEXT NOT NULL, completed BOOLEAN DEFAULT false, priority TEXT DEFAULT 'medium', due_date DATE, notes TEXT DEFAULT '', created_at TIMESTAMP DEFAULT NOW());
       CREATE TABLE IF NOT EXISTS invoices (id TEXT PRIMARY KEY, customer TEXT NOT NULL, amount DECIMAL(10,2) NOT NULL, status TEXT CHECK (status IN ('pending','issued','paid','cancelled')) DEFAULT 'pending', due_date DATE, notes TEXT, created_at TIMESTAMP DEFAULT NOW());
+      CREATE TABLE IF NOT EXISTS report_deadlines (id TEXT PRIMARY KEY, title TEXT NOT NULL, amount DECIMAL(10,2), due_date DATE, category TEXT DEFAULT '', notes TEXT DEFAULT '', created_at TIMESTAMP DEFAULT NOW());
+      CREATE TABLE IF NOT EXISTS report_open_invoices (id TEXT PRIMARY KEY, number TEXT DEFAULT '', customer TEXT NOT NULL, amount DECIMAL(10,2) NOT NULL, due_date DATE, notes TEXT DEFAULT '', created_at TIMESTAMP DEFAULT NOW());
+      CREATE TABLE IF NOT EXISTS report_payslips (id TEXT PRIMARY KEY, year INTEGER NOT NULL, period TEXT NOT NULL, sort INTEGER DEFAULT 0, net DECIMAL(10,2) NOT NULL, status TEXT CHECK (status IN ('paid','blocked')) DEFAULT 'paid', ade_status TEXT CHECK (ade_status IN ('paid','pending','')) DEFAULT '', notes TEXT DEFAULT '');
+      CREATE TABLE IF NOT EXISTS report_meta (key TEXT PRIMARY KEY, value TEXT DEFAULT '');
     `);
     await pool.query(`ALTER TABLE todos ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT '';`);
 
@@ -34,13 +38,17 @@ export default {
   exec: async (text, params) => await pool.query(text, params),
   query: async (text, params) => await pool.query(text, params),
   getState: async () => {
-    const [depts, arts, hist, appts, todos, invoices] = await Promise.all([
+    const [depts, arts, hist, appts, todos, invoices, deadlines, openInvoices, payslips, meta] = await Promise.all([
       pool.query('SELECT * FROM departments'),
       pool.query('SELECT * FROM articles'),
       pool.query('SELECT * FROM history'),
       pool.query('SELECT * FROM appointments ORDER BY date DESC, time DESC'),
       pool.query('SELECT * FROM todos ORDER BY created_at DESC'),
-      pool.query('SELECT * FROM invoices ORDER BY created_at DESC')
+      pool.query('SELECT * FROM invoices ORDER BY created_at DESC'),
+      pool.query('SELECT * FROM report_deadlines ORDER BY due_date ASC NULLS LAST, created_at ASC'),
+      pool.query('SELECT * FROM report_open_invoices ORDER BY due_date ASC NULLS LAST, created_at ASC'),
+      pool.query('SELECT * FROM report_payslips ORDER BY year DESC, sort ASC'),
+      pool.query('SELECT * FROM report_meta ORDER BY key ASC')
     ]);
     return {
       departments: depts.rows,
@@ -48,7 +56,11 @@ export default {
       history: hist.rows,
       appointments: appts.rows,
       todos: todos.rows,
-      invoices: invoices.rows
+      invoices: invoices.rows,
+      reportDeadlines: deadlines.rows,
+      reportOpenInvoices: openInvoices.rows,
+      reportPayslips: payslips.rows,
+      reportMeta: meta.rows
     };
   }
 };

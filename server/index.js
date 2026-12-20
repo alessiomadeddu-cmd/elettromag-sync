@@ -21,6 +21,32 @@ const upload = multer({ dest: 'uploads/' });
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: '*', methods: ['GET', 'POST'] } });
 
+// Validazione minima per i dati Report (repo pubblico: nessun dato reale nel codice)
+const rStr = (v, max = 200) => String(v ?? '').trim().slice(0, max);
+const rNum = (v) => { const n = Number(String(v ?? '').replace(',', '.')); return Number.isFinite(n) ? Math.round(n * 100) / 100 : null; };
+const rDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v ?? '')) ? String(v) : null;
+const rId = (v) => { const s = rStr(v, 80); return /^[A-Za-z0-9_-]+$/.test(s) ? s : null; };
+const rYear = (v) => { const n = parseInt(v, 10); return Number.isInteger(n) && n >= 2000 && n <= 2100 ? n : null; };
+const rSort = (v) => { const n = parseInt(v, 10); return Number.isInteger(n) ? Math.min(Math.max(n, 0), 99) : 0; };
+const deadlineRow = (d) => { const id = rId(d?.id), title = rStr(d?.title); if (!id || !title) return null;
+  return [id, title, rNum(d.amount), rDate(d.due_date), rStr(d.category, 60), rStr(d.notes, 500)]; };
+const openInvoiceRow = (d) => { const id = rId(d?.id), customer = rStr(d?.customer), amount = rNum(d?.amount);
+  if (!id || !customer || amount === null) return null;
+  return [id, rStr(d.number, 40), customer, amount, rDate(d.due_date), rStr(d.notes, 500)]; };
+const payslipRow = (d) => { const id = rId(d?.id), year = rYear(d?.year), period = rStr(d?.period, 40), net = rNum(d?.net);
+  if (!id || !year || !period || net === null) return null;
+  return [id, year, period, rSort(d.sort), net,
+    ['paid', 'blocked'].includes(d.status) ? d.status : 'paid',
+    ['paid', 'pending', ''].includes(d.ade_status) ? d.ade_status : '',
+    rStr(d.notes, 500)]; };
+const syncReport = async (io) => {
+  const st = await db.getState();
+  io.emit('sync_report_deadlines', { reportDeadlines: st.reportDeadlines });
+  io.emit('sync_report_open_invoices', { reportOpenInvoices: st.reportOpenInvoices });
+  io.emit('sync_report_payslips', { reportPayslips: st.reportPayslips });
+  io.emit('sync_report_meta', { reportMeta: st.reportMeta });
+};
+
 io.use((socket, next) => {
   if (socket.handshake.auth.key === process.env.ACCESS_KEY) return next();
   next(new Error('Chiave non valida'));
@@ -32,6 +58,10 @@ io.on('connection', async (socket) => {
   socket.emit('sync_appts', { appointments: state.appointments || [] });
   socket.emit('sync_todos', { todos: state.todos || [] });
   socket.emit('sync_invoices', { invoices: state.invoices || [] });
+  socket.emit('sync_report_deadlines', { reportDeadlines: state.reportDeadlines || [] });
+  socket.emit('sync_report_open_invoices', { reportOpenInvoices: state.reportOpenInvoices || [] });
+  socket.emit('sync_report_payslips', { reportPayslips: state.reportPayslips || [] });
+  socket.emit('sync_report_meta', { reportMeta: state.reportMeta || [] });
 
   // MAGAZZINO
   socket.on('add_dept', async (data) => {
@@ -128,6 +158,58 @@ io.on('connection', async (socket) => {
     await db.exec('DELETE FROM invoices WHERE id = $1', [id]);
     io.emit('sync_invoices', { invoices: (await db.query('SELECT * FROM invoices ORDER BY created_at DESC')).rows });
   });
+
+  // REPORT: scadenze lavoro, fatture aperte, cedolini (dati solo nel DB, mai nel codice)
+  socket.on('add_report_deadline', async (data) => {
+    const r = deadlineRow(data); if (!r) return;
+    try { await db.exec('INSERT INTO report_deadlines (id, title, amount, due_date, category, notes) VALUES ($1,$2,$3,$4,$5,$6)', r); await syncReport(io); }
+    catch (e) { console.error('Errore add_report_deadline:', e.message); }
+  });
+  socket.on('update_report_deadline', async (data) => {
+    const r = deadlineRow(data); if (!r) return;
+    try { await db.exec('UPDATE report_deadlines SET title=$2, amount=$3, due_date=$4, category=$5, notes=$6 WHERE id=$1', r); await syncReport(io); }
+    catch (e) { console.error('Errore update_report_deadline:', e.message); }
+  });
+  socket.on('delete_report_deadline', async ({ id }) => {
+    if (!rId(id)) return;
+    await db.exec('DELETE FROM report_deadlines WHERE id = $1', [id]); await syncReport(io);
+  });
+  socket.on('add_report_open_invoice', async (data) => {
+    const r = openInvoiceRow(data); if (!r) return;
+    try { await db.exec('INSERT INTO report_open_invoices (id, number, customer, amount, due_date, notes) VALUES ($1,$2,$3,$4,$5,$6)', r); await syncReport(io); }
+    catch (e) { console.error('Errore add_report_open_invoice:', e.message); }
+  });
+  socket.on('update_report_open_invoice', async (data) => {
+    const r = openInvoiceRow(data); if (!r) return;
+    try { await db.exec('UPDATE report_open_invoices SET number=$2, customer=$3, amount=$4, due_date=$5, notes=$6 WHERE id=$1', r); await syncReport(io); }
+    catch (e) { console.error('Errore update_report_open_invoice:', e.message); }
+  });
+  socket.on('delete_report_open_invoice', async ({ id }) => {
+    if (!rId(id)) return;
+    await db.exec('DELETE FROM report_open_invoices WHERE id = $1', [id]); await syncReport(io);
+  });
+  socket.on('add_report_payslip', async (data) => {
+    const r = payslipRow(data); if (!r) return;
+    try { await db.exec('INSERT INTO report_payslips (id, year, period, sort, net, status, ade_status, notes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', r); await syncReport(io); }
+    catch (e) { console.error('Errore add_report_payslip:', e.message); }
+  });
+  socket.on('update_report_payslip', async (data) => {
+    const r = payslipRow(data); if (!r) return;
+    try { await db.exec('UPDATE report_payslips SET year=$2, period=$3, sort=$4, net=$5, status=$6, ade_status=$7, notes=$8 WHERE id=$1', r); await syncReport(io); }
+    catch (e) { console.error('Errore update_report_payslip:', e.message); }
+  });
+  socket.on('delete_report_payslip', async ({ id }) => {
+    if (!rId(id)) return;
+    await db.exec('DELETE FROM report_payslips WHERE id = $1', [id]); await syncReport(io);
+  });
+  socket.on('set_report_meta', async (data) => {
+    const key = rStr(data?.key, 40);
+    if (!/^[a-z_]+$/.test(key)) return;
+    try {
+      await db.exec('INSERT INTO report_meta (key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, rStr(data.value, 200)]);
+      await syncReport(io);
+    } catch (e) { console.error('Errore set_report_meta:', e.message); }
+  });
 });
 
 // API BACKUP/RESTORE
@@ -153,7 +235,18 @@ app.post('/api/db/import', upload.single('dbfile'), async (req, res) => {
     if (data.appointments) for (const a of data.appointments) await db.exec('INSERT INTO appointments VALUES ($1,$2,$3,$4,$5)', [a.id,a.title,a.date,a.time,a.operator]);
     if (data.todos) for (const t of data.todos) await db.exec('INSERT INTO todos (id, title, completed, priority, due_date, notes, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', [t.id, t.title, t.completed ?? false, t.priority || 'medium', t.due_date || null, t.notes || '', t.created_at || new Date().toISOString()]);
     if (data.invoices) for (const i of data.invoices) await db.exec('INSERT INTO invoices (id, customer, amount, status, due_date, notes, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', [i.id, i.customer, i.amount, i.status || 'pending', i.due_date || null, i.notes || '', i.created_at || new Date().toISOString()]);
+    // Report: ripristina solo se il backup contiene le collezioni Report.
+    // Un backup vecchio (senza Report) non deve cancellare i dati Report presenti.
+    const hasReport = ['reportDeadlines', 'reportOpenInvoices', 'reportPayslips', 'reportMeta'].some(k => Array.isArray(data[k]));
+    if (hasReport) {
+      await db.exec('TRUNCATE TABLE report_deadlines, report_open_invoices, report_payslips, report_meta RESTART IDENTITY CASCADE');
+      if (data.reportDeadlines) for (const d of data.reportDeadlines) { const r = deadlineRow(d); if (r) await db.exec('INSERT INTO report_deadlines (id, title, amount, due_date, category, notes, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', [...r, d.created_at || new Date().toISOString()]); }
+      if (data.reportOpenInvoices) for (const d of data.reportOpenInvoices) { const r = openInvoiceRow(d); if (r) await db.exec('INSERT INTO report_open_invoices (id, number, customer, amount, due_date, notes, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', [...r, d.created_at || new Date().toISOString()]); }
+      if (data.reportPayslips) for (const d of data.reportPayslips) { const r = payslipRow(d); if (r) await db.exec('INSERT INTO report_payslips (id, year, period, sort, net, status, ade_status, notes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', r); }
+      if (data.reportMeta) for (const m of data.reportMeta) { const key = rStr(m?.key, 40); if (/^[a-z_]+$/.test(key)) await db.exec('INSERT INTO report_meta (key, value) VALUES ($1,$2)', [key, rStr(m.value, 200)]); }
+    }
     io.emit('state_sync', await db.getState());
+    await syncReport(io);
     res.json({success:true, message:'Ripristino completato'});
   } catch(e) {
     if (req.file?.path) fs.unlinkSync(req.file.path);
