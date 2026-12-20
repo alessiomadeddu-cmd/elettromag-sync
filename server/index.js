@@ -254,6 +254,75 @@ app.post('/api/db/import', upload.single('dbfile'), async (req, res) => {
   }
 });
 
+// Import SOLO dati Report: sostituisce solo le tabelle Report presenti nel file,
+// non tocca mai magazzino, appuntamenti, todo o fatture e incassi.
+app.post('/api/report/import', upload.single('dbfile'), async (req, res) => {
+  if (req.query.key !== process.env.ACCESS_KEY) return res.status(403).json({error:'Accesso negato'});
+  if (!req.file) return res.status(400).json({error:'File mancante'});
+  const cleanup = () => { try { if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path); } catch {} };
+  try {
+    const data = JSON.parse(fs.readFileSync(req.file.path, 'utf8'));
+    cleanup();
+    const collections = ['reportDeadlines', 'reportOpenInvoices', 'reportPayslips', 'reportMeta']
+      .filter(k => Array.isArray(data?.[k]));
+    if (collections.length === 0) {
+      return res.status(400).json({error:'Nessuna collezione Report nel file (attese: reportDeadlines, reportOpenInvoices, reportPayslips, reportMeta)'});
+    }
+    // Valida tutto prima di modificare: righe non valide scartate come nel restore,
+    // id/chiavi duplicati = errore senza nessuna modifica.
+    const prepared = {};
+    const prepare = (name, items, rowFn) => {
+      const rows = [], seen = new Set();
+      for (const item of items) {
+        const r = rowFn(item);
+        if (!r) continue;
+        if (seen.has(r[0])) throw Object.assign(new Error(`Valore duplicato in ${name}: ${r[0]}`), { status: 400 });
+        seen.add(r[0]);
+        rows.push({ row: r, item });
+      }
+      prepared[name] = rows;
+    };
+    if (collections.includes('reportDeadlines')) prepare('reportDeadlines', data.reportDeadlines, deadlineRow);
+    if (collections.includes('reportOpenInvoices')) prepare('reportOpenInvoices', data.reportOpenInvoices, openInvoiceRow);
+    if (collections.includes('reportPayslips')) prepare('reportPayslips', data.reportPayslips, payslipRow);
+    if (collections.includes('reportMeta')) prepare('reportMeta', data.reportMeta, (m) => {
+      const key = rStr(m?.key, 40);
+      return /^[a-z_]+$/.test(key) ? [key, rStr(m.value, 200)] : null;
+    });
+
+    const counts = {};
+    if (prepared.reportDeadlines) {
+      await db.exec('TRUNCATE TABLE report_deadlines RESTART IDENTITY CASCADE');
+      for (const { row, item } of prepared.reportDeadlines)
+        await db.exec('INSERT INTO report_deadlines (id, title, amount, due_date, category, notes, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', [...row, item.created_at || new Date().toISOString()]);
+      counts.reportDeadlines = prepared.reportDeadlines.length;
+    }
+    if (prepared.reportOpenInvoices) {
+      await db.exec('TRUNCATE TABLE report_open_invoices RESTART IDENTITY CASCADE');
+      for (const { row, item } of prepared.reportOpenInvoices)
+        await db.exec('INSERT INTO report_open_invoices (id, number, customer, amount, due_date, notes, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', [...row, item.created_at || new Date().toISOString()]);
+      counts.reportOpenInvoices = prepared.reportOpenInvoices.length;
+    }
+    if (prepared.reportPayslips) {
+      await db.exec('TRUNCATE TABLE report_payslips RESTART IDENTITY CASCADE');
+      for (const { row } of prepared.reportPayslips)
+        await db.exec('INSERT INTO report_payslips (id, year, period, sort, net, status, ade_status, notes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', row);
+      counts.reportPayslips = prepared.reportPayslips.length;
+    }
+    if (prepared.reportMeta) {
+      await db.exec('TRUNCATE TABLE report_meta RESTART IDENTITY CASCADE');
+      for (const { row } of prepared.reportMeta)
+        await db.exec('INSERT INTO report_meta (key, value) VALUES ($1,$2)', row);
+      counts.reportMeta = prepared.reportMeta.length;
+    }
+    await syncReport(io);
+    res.json({success:true, counts});
+  } catch(e) {
+    cleanup();
+    res.status(e.status || 500).json({error: e.message});
+  }
+});
+
 app.use(express.static(path.join(__dirname, '../frontend/dist')));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, '../frontend/dist/index.html')));
 

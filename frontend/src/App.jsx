@@ -394,6 +394,10 @@ export default function App() {
               <RotateCcw className="w-6 h-6"/> Restore Database
               <input type="file" accept=".json" className="hidden" onChange={async (e) => { const file = e.target.files[0]; if(!file) return; const fd = new FormData(); fd.append('dbfile', file); const key = auth.key || localStorage.getItem('em_auth_key'); try { const res = await fetch(`${baseUrl}/api/db/import?key=${encodeURIComponent(key)}`, {method:'POST', body:fd}); const d = await res.json(); alert(d.success ? '✅ ' + d.message : '❌ ' + d.error); } catch(err){ alert('❌ ' + err.message); } e.target.value=''; }}/>
             </label>
+            <label className="w-full py-4 bg-gray-800 text-gray-300 rounded-xl flex gap-3 items-center justify-center hover:bg-gray-700 transition text-lg font-medium cursor-pointer border border-gray-700">
+              <FileText className="w-6 h-6"/> Importa dati Report
+              <input type="file" accept=".json" className="hidden" onChange={async (e) => { const file = e.target.files[0]; e.target.value=''; if(!file) return; if(!window.confirm('Importare i dati Report da questo file?\n\nSostituisce solo le sezioni Report presenti nel file (scadenze, fatture aperte, cedolini, ferie/TFR). Magazzino, appuntamenti e fatture e incassi non vengono toccati.')) return; const fd = new FormData(); fd.append('dbfile', file); const key = auth.key || localStorage.getItem('em_auth_key'); try { const res = await fetch(`${baseUrl}/api/report/import?key=${encodeURIComponent(key)}`, {method:'POST', body:fd}); const d = await res.json(); if (d.success) { const labels = {reportDeadlines:'scadenze', reportOpenInvoices:'fatture aperte', reportPayslips:'cedolini', reportMeta:'ferie/TFR'}; alert('✅ Dati Report importati: ' + Object.entries(d.counts || {}).map(([k,v]) => `${labels[k] || k} ${v}`).join(', ')); } else alert('❌ ' + (d.error || 'Errore import Report')); } catch(err){ alert('❌ ' + err.message); } }}/>
+            </label>
             <button onClick={() => setView('main')} className="w-full py-3 mt-8 text-gray-500 hover:text-white transition">Torna alla Home</button>
           </div>
         </main>
