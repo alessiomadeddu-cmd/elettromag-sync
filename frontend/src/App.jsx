@@ -73,6 +73,7 @@ export default function App() {
   const [openInvModal, setOpenInvModal] = useState({ open: false, editId: null, number: '', customer: '', amount: '', due_date: '', notes: '' });
   const [payslipModal, setPayslipModal] = useState({ open: false, editId: null, year: '', period: '', sort: '', net: '', status: 'paid', ade_status: '', notes: '' });
   const [metaModal, setMetaModal] = useState({ open: false, ferie: '', tfr: '', updated_at: '' });
+  const [reportImport, setReportImport] = useState({ open: false, file: null, loading: false, result: '', error: '' });
   
   const sock = useRef(null);
   const holdTimer = useRef(null);
@@ -328,6 +329,26 @@ export default function App() {
     setMetaModal({ open: false, ferie: '', tfr: '', updated_at: '' });
   };
 
+  const runReportImport = async () => {
+    if (!reportImport.file || reportImport.loading) return;
+    setReportImport(p => ({ ...p, loading: true, result: '', error: '' }));
+    const fd = new FormData(); fd.append('dbfile', reportImport.file);
+    const key = auth.key || localStorage.getItem('em_auth_key');
+    try {
+      const res = await fetch(`${baseUrl}/api/report/import?key=${encodeURIComponent(key)}`, { method: 'POST', body: fd });
+      const d = await res.json();
+      if (d.success) {
+        const labels = { reportDeadlines: 'scadenze', reportOpenInvoices: 'fatture aperte', reportPayslips: 'cedolini', reportMeta: 'ferie/TFR' };
+        const counts = Object.entries(d.counts || {}).map(([k, v]) => `${labels[k] || k} ${v}`).join(', ');
+        setReportImport(p => ({ ...p, loading: false, result: `Dati Report importati: ${counts}` }));
+      } else {
+        setReportImport(p => ({ ...p, loading: false, error: d.error || 'Errore import Report' }));
+      }
+    } catch (err) {
+      setReportImport(p => ({ ...p, loading: false, error: err.message }));
+    }
+  };
+
   const DeptView = () => {
     const arts = useMemo(() => [...(data.articles[selectedDept?.id] || [])].sort((a, b) => a.descrizione.localeCompare(b.descrizione)), [data, selectedDept]);
     return (
@@ -396,7 +417,7 @@ export default function App() {
             </label>
             <label className="w-full py-4 bg-gray-800 text-gray-300 rounded-xl flex gap-3 items-center justify-center hover:bg-gray-700 transition text-lg font-medium cursor-pointer border border-gray-700">
               <FileText className="w-6 h-6"/> Importa dati Report
-              <input type="file" accept=".json" className="hidden" onChange={async (e) => { const file = e.target.files[0]; e.target.value=''; if(!file) return; if(!window.confirm('Importare i dati Report da questo file?\n\nSostituisce solo le sezioni Report presenti nel file (scadenze, fatture aperte, cedolini, ferie/TFR). Magazzino, appuntamenti e fatture e incassi non vengono toccati.')) return; const fd = new FormData(); fd.append('dbfile', file); const key = auth.key || localStorage.getItem('em_auth_key'); try { const res = await fetch(`${baseUrl}/api/report/import?key=${encodeURIComponent(key)}`, {method:'POST', body:fd}); const d = await res.json(); if (d.success) { const labels = {reportDeadlines:'scadenze', reportOpenInvoices:'fatture aperte', reportPayslips:'cedolini', reportMeta:'ferie/TFR'}; alert('✅ Dati Report importati: ' + Object.entries(d.counts || {}).map(([k,v]) => `${labels[k] || k} ${v}`).join(', ')); } else alert('❌ ' + (d.error || 'Errore import Report')); } catch(err){ alert('❌ ' + err.message); } }}/>
+              <input type="file" accept=".json" className="hidden" onChange={(e) => { const file = e.target.files[0]; e.target.value=''; if (file) setReportImport({ open: true, file, loading: false, result: '', error: '' }); }}/>
             </label>
             <button onClick={() => setView('main')} className="w-full py-3 mt-8 text-gray-500 hover:text-white transition">Torna alla Home</button>
           </div>
@@ -1021,6 +1042,26 @@ export default function App() {
               <button onClick={() => setMetaModal({ open: false, ferie: '', tfr: '', updated_at: '' })} className="flex-1 py-3 bg-gray-700 rounded-xl">Annulla</button>
               <button onClick={saveMeta} className="flex-1 py-3 bg-green-600 hover:bg-green-500 rounded-xl font-bold">Salva</button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {reportImport.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur p-4" onClick={() => { if (!reportImport.loading) setReportImport({ open: false, file: null, loading: false, result: '', error: '' }); }}>
+          <div className="w-full max-w-md bg-gray-800 rounded-2xl p-5 border border-gray-700 shadow-2xl" onClick={e => e.stopPropagation()}>
+            <h3 className="text-lg font-bold mb-3">Importa dati Report</h3>
+            <p className="text-gray-300 text-sm mb-2 break-all">{reportImport.file?.name}</p>
+            <p className="text-gray-400 text-sm mb-4">Sostituisce solo le sezioni Report presenti nel file (scadenze, fatture aperte, cedolini, ferie/TFR). Magazzino, appuntamenti e fatture e incassi non vengono toccati.</p>
+            {reportImport.result && <p className="text-green-400 text-sm mb-4">{reportImport.result}</p>}
+            {reportImport.error && <p className="text-red-400 text-sm mb-4">{reportImport.error}</p>}
+            {(reportImport.result || reportImport.error) ? (
+              <button onClick={() => setReportImport({ open: false, file: null, loading: false, result: '', error: '' })} className="w-full py-3 bg-gray-700 hover:bg-gray-600 rounded-xl font-bold">Chiudi</button>
+            ) : (
+              <div className="flex gap-3">
+                <button onClick={() => setReportImport({ open: false, file: null, loading: false, result: '', error: '' })} disabled={reportImport.loading} className="flex-1 py-3 bg-gray-700 rounded-xl disabled:opacity-50">Annulla</button>
+                <button onClick={runReportImport} disabled={reportImport.loading} className="flex-1 py-3 bg-green-600 hover:bg-green-500 rounded-xl font-bold disabled:opacity-50">{reportImport.loading ? 'Importazione…' : 'Importa'}</button>
+              </div>
+            )}
           </div>
         </div>
       )}
