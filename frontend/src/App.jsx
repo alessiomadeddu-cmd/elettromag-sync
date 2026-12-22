@@ -4,7 +4,7 @@ import {
   Settings, BookOpen, ArrowLeft, Radio, Zap, Sun, Shield,
   Plus, Trash2, X, Check, Minus, RotateCcw, Package, Wrench, Lightbulb, Server, Battery, Plug, WifiOff, Pencil,
   Calendar, ChevronLeft, ChevronRight, Star, Database,
-  ListTodo, CheckCircle, Circle, Receipt, DollarSign, FileText
+  ListTodo, CheckCircle, Circle, Receipt, DollarSign, FileText, Download
 } from 'lucide-react';
 
 const ICONS = { Radio, Zap, Sun, Shield, Package, Wrench, Lightbulb, Server, Battery, Plug };
@@ -74,6 +74,8 @@ export default function App() {
   const [payslipModal, setPayslipModal] = useState({ open: false, editId: null, year: '', period: '', sort: '', net: '', status: 'paid', ade_status: '', notes: '' });
   const [metaModal, setMetaModal] = useState({ open: false, ferie: '', tfr: '', updated_at: '' });
   const [reportImport, setReportImport] = useState({ open: false, file: null, loading: false, result: '', error: '' });
+  const [reportPdfs, setReportPdfs] = useState([]);
+  const [pdfImport, setPdfImport] = useState({ open: false, file: null, loading: false, result: '', error: '' });
   
   const sock = useRef(null);
   const holdTimer = useRef(null);
@@ -121,6 +123,7 @@ export default function App() {
       if (st.reportOpenInvoices) setReportOpenInvoices(st.reportOpenInvoices);
       if (st.reportPayslips) setReportPayslips(st.reportPayslips);
       if (st.reportMeta) setReportMeta(Object.fromEntries(st.reportMeta.map(m => [m.key, m.value])));
+      if (st.reportPdfs) setReportPdfs(st.reportPdfs);
     });
     s.on('sync_appts', (st) => setAppointments(st.appointments || []));
     s.on('sync_todos', (st) => setTodos(st.todos || []));
@@ -129,6 +132,7 @@ export default function App() {
     s.on('sync_report_open_invoices', (st) => setReportOpenInvoices(st.reportOpenInvoices || []));
     s.on('sync_report_payslips', (st) => setReportPayslips(st.reportPayslips || []));
     s.on('sync_report_meta', (st) => setReportMeta(Object.fromEntries((st.reportMeta || []).map(m => [m.key, m.value]))));
+    s.on('sync_report_pdfs', (st) => setReportPdfs(st.reportPdfs || []));
   };
 
   // ✅ 1. CORREZIONE PULSANTE BACK
@@ -349,6 +353,39 @@ export default function App() {
     }
   };
 
+  const hasPdf = (kind, refId) => reportPdfs.some(p => p.kind === kind && p.ref_id === refId);
+  const downloadPdf = async (kind, refId) => {
+    try {
+      const key = auth.key || localStorage.getItem('em_auth_key');
+      const res = await fetch(`${baseUrl}/api/report/pdf/${kind}/${encodeURIComponent(refId)}?key=${encodeURIComponent(key)}`);
+      if (!res.ok) return alert('❌ PDF non disponibile');
+      const blob = await res.blob();
+      const name = reportPdfs.find(p => p.kind === kind && p.ref_id === refId)?.filename || `${kind}-${refId}.pdf`;
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = name; a.click();
+      window.URL.revokeObjectURL(url);
+    } catch (e) { alert('❌ ' + e.message); }
+  };
+  const PdfButton = ({ kind, refId }) => hasPdf(kind, refId) ? (
+    <button onClick={(e) => { e.stopPropagation(); downloadPdf(kind, refId); }} title="Scarica PDF"
+      className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-gray-800 border border-gray-600 text-gray-300 hover:text-white text-xs transition">
+      <Download className="w-3.5 h-3.5"/>PDF
+    </button>
+  ) : null;
+
+  const runPdfImport = async () => {
+    if (!pdfImport.file || pdfImport.loading) return;
+    setPdfImport(p => ({ ...p, loading: true, result: '', error: '' }));
+    const fd = new FormData(); fd.append('dbfile', pdfImport.file);
+    const key = auth.key || localStorage.getItem('em_auth_key');
+    try {
+      const res = await fetch(`${baseUrl}/api/report/pdf/import?key=${encodeURIComponent(key)}`, { method: 'POST', body: fd });
+      const d = await res.json();
+      if (d.success) setPdfImport(p => ({ ...p, loading: false, result: `PDF importati: cedolini ${d.counts.payslip}, fatture aperte ${d.counts.open_invoice} (${(d.counts.bytes/1024).toFixed(0)} KB)` }));
+      else setPdfImport(p => ({ ...p, loading: false, error: d.error || 'Errore import PDF' }));
+    } catch (err) { setPdfImport(p => ({ ...p, loading: false, error: err.message })); }
+  };
+
   const DeptView = () => {
     const arts = useMemo(() => [...(data.articles[selectedDept?.id] || [])].sort((a, b) => a.descrizione.localeCompare(b.descrizione)), [data, selectedDept]);
     return (
@@ -418,6 +455,10 @@ export default function App() {
             <label className="w-full py-4 bg-gray-800 text-gray-300 rounded-xl flex gap-3 items-center justify-center hover:bg-gray-700 transition text-lg font-medium cursor-pointer border border-gray-700">
               <FileText className="w-6 h-6"/> Importa dati Report
               <input type="file" accept=".json" className="hidden" onChange={(e) => { const file = e.target.files[0]; e.target.value=''; if (file) setReportImport({ open: true, file, loading: false, result: '', error: '' }); }}/>
+            </label>
+            <label className="w-full py-4 bg-gray-800 text-gray-300 rounded-xl flex gap-3 items-center justify-center hover:bg-gray-700 transition text-lg font-medium cursor-pointer border border-gray-700">
+              <Download className="w-6 h-6"/> Importa PDF Report
+              <input type="file" accept=".json" className="hidden" onChange={(e) => { const file = e.target.files[0]; e.target.value=''; if (file) setPdfImport({ open: true, file, loading: false, result: '', error: '' }); }}/>
             </label>
             <button onClick={() => setView('main')} className="w-full py-3 mt-8 text-gray-500 hover:text-white transition">Torna alla Home</button>
           </div>
@@ -558,6 +599,7 @@ export default function App() {
                         </p>
                       </div>
                       <span className="font-semibold text-gray-100 tabular-nums">{fmtEUR(i.amount)}</span>
+                      <PdfButton kind="open_invoice" refId={i.id}/>
                       <button onClick={() => confirm('Segnare come incassata ed eliminare?') && sock.current.emit('delete_report_open_invoice', { id: i.id })} className="p-2 text-gray-500 hover:text-red-400 transition"><Trash2 className="w-4 h-4"/></button>
                     </div>
                   );
@@ -608,6 +650,7 @@ export default function App() {
                         </p>
                         <p className="text-xs text-gray-400 mt-1">Netto {fmtEUR(net)} · AdE 10% {fmtEUR(net * 0.10)} · Dipendente 90% {fmtEUR(net * 0.90)}{x.notes ? ` · ${x.notes}` : ''}</p>
                       </div>
+                      <PdfButton kind="payslip" refId={x.id}/>
                       <button onClick={() => confirm('Eliminare questo cedolino?') && sock.current.emit('delete_report_payslip', { id: x.id })} className="p-2 text-gray-500 hover:text-red-400 transition"><Trash2 className="w-4 h-4"/></button>
                     </div>
                   );
@@ -1060,6 +1103,26 @@ export default function App() {
               <div className="flex gap-3">
                 <button onClick={() => setReportImport({ open: false, file: null, loading: false, result: '', error: '' })} disabled={reportImport.loading} className="flex-1 py-3 bg-gray-700 rounded-xl disabled:opacity-50">Annulla</button>
                 <button onClick={runReportImport} disabled={reportImport.loading} className="flex-1 py-3 bg-green-600 hover:bg-green-500 rounded-xl font-bold disabled:opacity-50">{reportImport.loading ? 'Importazione…' : 'Importa'}</button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {pdfImport.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur p-4" onClick={() => { if (!pdfImport.loading) setPdfImport({ open: false, file: null, loading: false, result: '', error: '' }); }}>
+          <div className="w-full max-w-md bg-gray-800 rounded-2xl p-5 border border-gray-700 shadow-2xl" onClick={e => e.stopPropagation()}>
+            <h3 className="text-lg font-bold mb-3">Importa PDF Report</h3>
+            <p className="text-gray-300 text-sm mb-2 break-all">{pdfImport.file?.name}</p>
+            <p className="text-gray-400 text-sm mb-4">Carica i PDF di cedolini e fatture aperte nel database, collegati alle voci Report esistenti. Le voci senza PDF nel file restano come sono.</p>
+            {pdfImport.result && <p className="text-green-400 text-sm mb-4">{pdfImport.result}</p>}
+            {pdfImport.error && <p className="text-red-400 text-sm mb-4">{pdfImport.error}</p>}
+            {(pdfImport.result || pdfImport.error) ? (
+              <button onClick={() => setPdfImport({ open: false, file: null, loading: false, result: '', error: '' })} className="w-full py-3 bg-gray-700 hover:bg-gray-600 rounded-xl font-bold">Chiudi</button>
+            ) : (
+              <div className="flex gap-3">
+                <button onClick={() => setPdfImport({ open: false, file: null, loading: false, result: '', error: '' })} disabled={pdfImport.loading} className="flex-1 py-3 bg-gray-700 rounded-xl disabled:opacity-50">Annulla</button>
+                <button onClick={runPdfImport} disabled={pdfImport.loading} className="flex-1 py-3 bg-green-600 hover:bg-green-500 rounded-xl font-bold disabled:opacity-50">{pdfImport.loading ? 'Importazione…' : 'Importa'}</button>
               </div>
             )}
           </div>

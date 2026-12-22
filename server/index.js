@@ -9,6 +9,7 @@ import { Server } from 'socket.io';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import db from './db.js';
+import { parsePdfImport, payslipWindowStart } from './reportPdf.js';
 
 dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
@@ -45,6 +46,19 @@ const syncReport = async (io) => {
   io.emit('sync_report_open_invoices', { reportOpenInvoices: st.reportOpenInvoices });
   io.emit('sync_report_payslips', { reportPayslips: st.reportPayslips });
   io.emit('sync_report_meta', { reportMeta: st.reportMeta });
+  io.emit('sync_report_pdfs', { reportPdfs: st.reportPdfs });
+};
+
+// Cancella PDF orfani: fattura incassata/rimossa, cedolino rimosso o fuori
+// dalla finestra ultimi 5 anni (anno piu' recente presente - 4).
+const pruneReportPdfs = async () => {
+  await db.exec(`DELETE FROM report_pdfs WHERE kind='open_invoice'
+    AND ref_id NOT IN (SELECT id FROM report_open_invoices)`);
+  const { rows } = await db.query('SELECT DISTINCT year FROM report_payslips');
+  const start = payslipWindowStart(rows.map(r => r.year));
+  if (start === null) await db.exec(`DELETE FROM report_pdfs WHERE kind='payslip'`);
+  else await db.exec(`DELETE FROM report_pdfs WHERE kind='payslip' AND ref_id NOT IN
+    (SELECT id FROM report_payslips WHERE year >= $1)`, [start]);
 };
 
 io.use((socket, next) => {
@@ -62,6 +76,7 @@ io.on('connection', async (socket) => {
   socket.emit('sync_report_open_invoices', { reportOpenInvoices: state.reportOpenInvoices || [] });
   socket.emit('sync_report_payslips', { reportPayslips: state.reportPayslips || [] });
   socket.emit('sync_report_meta', { reportMeta: state.reportMeta || [] });
+  socket.emit('sync_report_pdfs', { reportPdfs: state.reportPdfs || [] });
 
   // MAGAZZINO
   socket.on('add_dept', async (data) => {
@@ -186,21 +201,25 @@ io.on('connection', async (socket) => {
   });
   socket.on('delete_report_open_invoice', async ({ id }) => {
     if (!rId(id)) return;
-    await db.exec('DELETE FROM report_open_invoices WHERE id = $1', [id]); await syncReport(io);
+    await db.exec('DELETE FROM report_open_invoices WHERE id = $1', [id]);
+    await db.exec(`DELETE FROM report_pdfs WHERE kind='open_invoice' AND ref_id = $1`, [id]);
+    await syncReport(io);
   });
   socket.on('add_report_payslip', async (data) => {
     const r = payslipRow(data); if (!r) return;
-    try { await db.exec('INSERT INTO report_payslips (id, year, period, sort, net, status, ade_status, notes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', r); await syncReport(io); }
+    try { await db.exec('INSERT INTO report_payslips (id, year, period, sort, net, status, ade_status, notes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', r); await pruneReportPdfs(); await syncReport(io); }
     catch (e) { console.error('Errore add_report_payslip:', e.message); }
   });
   socket.on('update_report_payslip', async (data) => {
     const r = payslipRow(data); if (!r) return;
-    try { await db.exec('UPDATE report_payslips SET year=$2, period=$3, sort=$4, net=$5, status=$6, ade_status=$7, notes=$8 WHERE id=$1', r); await syncReport(io); }
+    try { await db.exec('UPDATE report_payslips SET year=$2, period=$3, sort=$4, net=$5, status=$6, ade_status=$7, notes=$8 WHERE id=$1', r); await pruneReportPdfs(); await syncReport(io); }
     catch (e) { console.error('Errore update_report_payslip:', e.message); }
   });
   socket.on('delete_report_payslip', async ({ id }) => {
     if (!rId(id)) return;
-    await db.exec('DELETE FROM report_payslips WHERE id = $1', [id]); await syncReport(io);
+    await db.exec('DELETE FROM report_payslips WHERE id = $1', [id]);
+    await db.exec(`DELETE FROM report_pdfs WHERE kind='payslip' AND ref_id = $1`, [id]);
+    await pruneReportPdfs(); await syncReport(io);
   });
   socket.on('set_report_meta', async (data) => {
     const key = rStr(data?.key, 40);
@@ -217,6 +236,9 @@ app.get('/api/db/export', async (req, res) => {
   if (req.query.key !== process.env.ACCESS_KEY) return res.status(403).json({error:'Accesso negato'});
   try {
     const state = await db.getState();
+    // Backup completo: PDF Report inclusi in base64 (pochi MB).
+    const { rows } = await db.query('SELECT kind, ref_id, filename, data FROM report_pdfs ORDER BY kind, ref_id');
+    state.reportPdfs = rows.map(r => ({ kind: r.kind, ref_id: r.ref_id, filename: r.filename, data_base64: r.data.toString('base64') }));
     res.setHeader('Content-Type', 'application/json');
     res.json(state);
   } catch(e) { res.status(500).json({error: e.message}); }
@@ -245,6 +267,15 @@ app.post('/api/db/import', upload.single('dbfile'), async (req, res) => {
       if (data.reportPayslips) for (const d of data.reportPayslips) { const r = payslipRow(d); if (r) await db.exec('INSERT INTO report_payslips (id, year, period, sort, net, status, ade_status, notes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', r); }
       if (data.reportMeta) for (const m of data.reportMeta) { const key = rStr(m?.key, 40); if (/^[a-z_]+$/.test(key)) await db.exec('INSERT INTO report_meta (key, value) VALUES ($1,$2)', [key, rStr(m.value, 200)]); }
     }
+    // PDF Report: ripristinati solo se il backup li contiene con i dati;
+    // un backup vecchio senza PDF non cancella quelli presenti (prune orfani a parte).
+    if (Array.isArray(data.reportPdfs) && data.reportPdfs.some(p => p?.data_base64)) {
+      const pdfs = parsePdfImport(data);
+      await db.exec('TRUNCATE TABLE report_pdfs');
+      for (const p of pdfs)
+        await db.exec('INSERT INTO report_pdfs (kind, ref_id, filename, size, data) VALUES ($1,$2,$3,$4,$5)', [p.kind, p.refId, p.filename, p.buffer.length, p.buffer]);
+    }
+    await pruneReportPdfs();
     io.emit('state_sync', await db.getState());
     await syncReport(io);
     res.json({success:true, message:'Ripristino completato'});
@@ -315,12 +346,67 @@ app.post('/api/report/import', upload.single('dbfile'), async (req, res) => {
         await db.exec('INSERT INTO report_meta (key, value) VALUES ($1,$2)', row);
       counts.reportMeta = prepared.reportMeta.length;
     }
+    await pruneReportPdfs();
     await syncReport(io);
     res.json({success:true, counts});
   } catch(e) {
     cleanup();
     res.status(e.status || 500).json({error: e.message});
   }
+});
+
+
+// Import SOLO PDF Report: {reportPdfs:[{kind,ref_id,filename,data_base64}]}.
+// Upsert per (kind,ref_id); ogni ref deve esistere nelle voci Report.
+app.post('/api/report/pdf/import', upload.single('dbfile'), async (req, res) => {
+  if (req.query.key !== process.env.ACCESS_KEY) return res.status(403).json({error:'Accesso negato'});
+  if (!req.file) return res.status(400).json({error:'File mancante'});
+  const cleanup = () => { try { if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path); } catch {} };
+  try {
+    const data = JSON.parse(fs.readFileSync(req.file.path, 'utf8'));
+    cleanup();
+    const pdfs = parsePdfImport(data);
+    const counts = { payslip: 0, open_invoice: 0, bytes: 0 };
+    for (const p of pdfs) {
+      const table = p.kind === 'payslip' ? 'report_payslips' : 'report_open_invoices';
+      const { rows } = await db.query(`SELECT id FROM ${table} WHERE id = $1`, [p.refId]);
+      if (!rows.length) throw Object.assign(new Error(`Voce Report inesistente per PDF: ${p.kind}/${p.refId}`), { status: 400 });
+    }
+    for (const p of pdfs) {
+      await db.exec(`INSERT INTO report_pdfs (kind, ref_id, filename, size, data) VALUES ($1,$2,$3,$4,$5)
+        ON CONFLICT (kind, ref_id) DO UPDATE SET filename=EXCLUDED.filename, size=EXCLUDED.size, data=EXCLUDED.data, created_at=NOW()`,
+        [p.kind, p.refId, p.filename, p.buffer.length, p.buffer]);
+      counts[p.kind]++; counts.bytes += p.buffer.length;
+    }
+    await pruneReportPdfs();
+    await syncReport(io);
+    res.json({success:true, counts});
+  } catch(e) { cleanup(); res.status(e.status || 500).json({error: e.message}); }
+});
+
+// Download PDF Report, protetto dalla stessa chiave app.
+app.get('/api/report/pdf/:kind/:refId', async (req, res) => {
+  if (req.query.key !== process.env.ACCESS_KEY) return res.status(403).json({error:'Accesso negato'});
+  const { kind, refId } = req.params;
+  if (!['payslip','open_invoice'].includes(kind) || !rId(refId)) return res.status(400).json({error:'Parametri non validi'});
+  try {
+    const { rows } = await db.query('SELECT filename, content_type, data FROM report_pdfs WHERE kind=$1 AND ref_id=$2', [kind, refId]);
+    if (!rows.length) return res.status(404).json({error:'PDF non presente'});
+    res.setHeader('Content-Type', rows[0].content_type || 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${rows[0].filename.replace(/"/g,'')}"`);
+    res.send(rows[0].data);
+  } catch(e) { res.status(500).json({error: e.message}); }
+});
+
+// Spazio database (verifica piano Neon), protetto dalla chiave app.
+app.get('/api/db/stats', async (req, res) => {
+  if (req.query.key !== process.env.ACCESS_KEY) return res.status(403).json({error:'Accesso negato'});
+  try {
+    const { rows } = await db.query(`SELECT pg_database_size(current_database()) AS db_bytes,
+      (SELECT COALESCE(SUM(size),0) FROM report_pdfs) AS pdf_bytes,
+      (SELECT COUNT(*) FROM report_pdfs) AS pdf_count`);
+    res.json({ dbBytes: Number(rows[0].db_bytes), pdfBytes: Number(rows[0].pdf_bytes), pdfCount: Number(rows[0].pdf_count) });
+  } catch(e) { res.status(500).json({error: e.message}); }
 });
 
 app.use(express.static(path.join(__dirname, '../frontend/dist')));
